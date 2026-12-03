@@ -29,7 +29,7 @@ class Ui_MainWindow(object):
     def setupUi(self, MainWindow):
         if not MainWindow.objectName():
             MainWindow.setObjectName(u"MainWindow")
-        MainWindow.resize(1383, 894)
+        MainWindow.resize(1379, 886)
         MainWindow.setMinimumSize(QSize(800, 600))
         self.actionImport_OBJ = QAction(MainWindow)
         self.actionImport_OBJ.setObjectName(u"actionImport_OBJ")
@@ -277,20 +277,21 @@ class Ui_MainWindow(object):
         self.line_10.setFrameShadow(QFrame.Shadow.Sunken)
         self.line_12 = QFrame(self.tabBodies)
         self.line_12.setObjectName(u"line_12")
-        self.line_12.setGeometry(QRect(600, 0, 3, 61))
+        self.line_12.setGeometry(QRect(660, 0, 3, 61))
         self.line_12.setFrameShape(QFrame.Shape.VLine)
         self.line_12.setFrameShadow(QFrame.Shadow.Sunken)
         self.btnBoolean = QToolButton(self.tabBodies)
         self.btnBoolean.setObjectName(u"btnBoolean")
-        self.btnBoolean.setGeometry(QRect(610, 0, 61, 61))
+        self.btnBoolean.setGeometry(QRect(670, 0, 61, 61))
         self.btnBoolean.setIconSize(QSize(40, 40))
         self.btnBoolean.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         self.btnBoolean.setAutoRaise(True)
-        self.line_21 = QFrame(self.tabBodies)
-        self.line_21.setObjectName(u"line_21")
-        self.line_21.setGeometry(QRect(680, 0, 3, 61))
-        self.line_21.setFrameShape(QFrame.Shape.VLine)
-        self.line_21.setFrameShadow(QFrame.Shadow.Sunken)
+        self.btnPlane = QToolButton(self.tabBodies)
+        self.btnPlane.setObjectName(u"btnPlane")
+        self.btnPlane.setGeometry(QRect(590, 0, 61, 61))
+        self.btnPlane.setIconSize(QSize(40, 40))
+        self.btnPlane.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnPlane.setAutoRaise(True)
         self.tabWidget.addTab(self.tabBodies, "")
         self.tabJoints = QWidget()
         self.tabJoints.setObjectName(u"tabJoints")
@@ -505,7 +506,7 @@ class Ui_MainWindow(object):
         MainWindow.setCentralWidget(self.centralwidget)
         self.menubar = QMenuBar(MainWindow)
         self.menubar.setObjectName(u"menubar")
-        self.menubar.setGeometry(QRect(0, 0, 1383, 33))
+        self.menubar.setGeometry(QRect(0, 0, 1379, 33))
         self.menuFile = QMenu(self.menubar)
         self.menuFile.setObjectName(u"menuFile")
         self.menuSettings = QMenu(self.menubar)
@@ -595,19 +596,24 @@ class Ui_MainWindow(object):
 
         self.verticalLayout_3.addLayout(self.gridLayout)
 
-        self.gridLayout_48 = QGridLayout()
-        self.gridLayout_48.setObjectName(u"gridLayout_48")
-        self.horizontalSpacer_17 = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-
-        self.gridLayout_48.addItem(self.horizontalSpacer_17, 0, 0, 1, 1)
-
+        self.formLayout_3 = QFormLayout()
+        self.formLayout_3.setObjectName(u"formLayout_3")
         self.chkApplyAllDensity = QCheckBox(self.grbBodyProperties)
         self.chkApplyAllDensity.setObjectName(u"chkApplyAllDensity")
 
-        self.gridLayout_48.addWidget(self.chkApplyAllDensity, 0, 1, 1, 1)
+        self.formLayout_3.setWidget(0, QFormLayout.ItemRole.LabelRole, self.chkApplyAllDensity)
+
+        self.horizontalSpacer_17 = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+        self.formLayout_3.setItem(0, QFormLayout.ItemRole.FieldRole, self.horizontalSpacer_17)
 
 
-        self.verticalLayout_3.addLayout(self.gridLayout_48)
+        self.verticalLayout_3.addLayout(self.formLayout_3)
+
+        self.btnEditPrimitive = QPushButton(self.grbBodyProperties)
+        self.btnEditPrimitive.setObjectName(u"btnEditPrimitive")
+
+        self.verticalLayout_3.addWidget(self.btnEditPrimitive)
 
         self.txbBodyProperties = QTextBrowser(self.grbBodyProperties)
         self.txbBodyProperties.setObjectName(u"txbBodyProperties")
@@ -2637,6 +2643,29 @@ class Ui_MainWindow(object):
 
         self.verticalLayout_28.addWidget(self.line_6)
 
+        self.formLayout_5 = QFormLayout()
+        self.formLayout_5.setObjectName(u"formLayout_5")
+        self.rbnCAD_Mesh = QRadioButton(self.grbContacts)
+        self.rbnCAD_Mesh.setObjectName(u"rbnCAD_Mesh")
+        self.rbnCAD_Mesh.setChecked(True)
+
+        self.formLayout_5.setWidget(0, QFormLayout.ItemRole.LabelRole, self.rbnCAD_Mesh)
+
+        self.rbnNativeGeometry = QRadioButton(self.grbContacts)
+        self.rbnNativeGeometry.setObjectName(u"rbnNativeGeometry")
+
+        self.formLayout_5.setWidget(0, QFormLayout.ItemRole.FieldRole, self.rbnNativeGeometry)
+
+
+        self.verticalLayout_28.addLayout(self.formLayout_5)
+
+        self.line_21 = QFrame(self.grbContacts)
+        self.line_21.setObjectName(u"line_21")
+        self.line_21.setFrameShape(QFrame.Shape.HLine)
+        self.line_21.setFrameShadow(QFrame.Shadow.Sunken)
+
+        self.verticalLayout_28.addWidget(self.line_21)
+
         self.gridLayout_41 = QGridLayout()
         self.gridLayout_41.setObjectName(u"gridLayout_41")
         self.lblContactStiffness = QLabel(self.grbContacts)
@@ -3231,6 +3260,25 @@ class Ui_MainWindow(object):
         self.grbPrimitives.setObjectName(u"grbPrimitives")
         self.verticalLayout_35 = QVBoxLayout(self.grbPrimitives)
         self.verticalLayout_35.setObjectName(u"verticalLayout_35")
+        self.formLayout_4 = QFormLayout()
+        self.formLayout_4.setObjectName(u"formLayout_4")
+        self.label_103 = QLabel(self.grbPrimitives)
+        self.label_103.setObjectName(u"label_103")
+        self.label_103.setFrameShape(QFrame.Shape.NoFrame)
+        self.label_103.setFrameShadow(QFrame.Shadow.Plain)
+
+        self.formLayout_4.setWidget(0, QFormLayout.ItemRole.LabelRole, self.label_103)
+
+        self.Edit_PrimitiveName = QLineEdit(self.grbPrimitives)
+        self.Edit_PrimitiveName.setObjectName(u"Edit_PrimitiveName")
+        self.Edit_PrimitiveName.setEnabled(True)
+        self.Edit_PrimitiveName.setReadOnly(True)
+
+        self.formLayout_4.setWidget(0, QFormLayout.ItemRole.FieldRole, self.Edit_PrimitiveName)
+
+
+        self.verticalLayout_35.addLayout(self.formLayout_4)
+
         self.gridLayout_57 = QGridLayout()
         self.gridLayout_57.setObjectName(u"gridLayout_57")
         self.label_109 = QLabel(self.grbPrimitives)
@@ -3274,6 +3322,7 @@ class Ui_MainWindow(object):
         self.gridLayout_58.addWidget(self.label_110, 0, 0, 1, 1)
 
         self.cmbPrimitiveType = QComboBox(self.grbPrimitives)
+        self.cmbPrimitiveType.addItem("")
         self.cmbPrimitiveType.addItem("")
         self.cmbPrimitiveType.addItem("")
         self.cmbPrimitiveType.addItem("")
@@ -3333,19 +3382,31 @@ class Ui_MainWindow(object):
 
         self.verticalLayout_35.addLayout(self.gridLayout_58)
 
-        self.gridLayout_59 = QGridLayout()
-        self.gridLayout_59.setObjectName(u"gridLayout_59")
+        self.chkPrimitiveOption = QCheckBox(self.grbPrimitives)
+        self.chkPrimitiveOption.setObjectName(u"chkPrimitiveOption")
+
+        self.verticalLayout_35.addWidget(self.chkPrimitiveOption)
+
+        self.horizontalLayout = QHBoxLayout()
+        self.horizontalLayout.setObjectName(u"horizontalLayout")
         self.btnCreatePrimitive = QPushButton(self.grbPrimitives)
         self.btnCreatePrimitive.setObjectName(u"btnCreatePrimitive")
 
-        self.gridLayout_59.addWidget(self.btnCreatePrimitive, 0, 0, 1, 1)
+        self.horizontalLayout.addWidget(self.btnCreatePrimitive)
 
         self.horizontalSpacer_21 = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
-        self.gridLayout_59.addItem(self.horizontalSpacer_21, 0, 1, 1, 1)
+        self.horizontalLayout.addItem(self.horizontalSpacer_21)
+
+        self.btnUpdatePrimitive = QPushButton(self.grbPrimitives)
+        self.btnUpdatePrimitive.setObjectName(u"btnUpdatePrimitive")
+        self.btnUpdatePrimitive.setMaximumSize(QSize(36, 26))
+        self.btnUpdatePrimitive.setIcon(icon2)
+
+        self.horizontalLayout.addWidget(self.btnUpdatePrimitive)
 
 
-        self.verticalLayout_35.addLayout(self.gridLayout_59)
+        self.verticalLayout_35.addLayout(self.horizontalLayout)
 
 
         self.verticalLayout_36.addWidget(self.grbPrimitives)
@@ -3572,8 +3633,8 @@ class Ui_MainWindow(object):
         self.verticalLayout_42.setObjectName(u"verticalLayout_42")
         self.grbJoints_2 = QGroupBox(self.pageBoolean)
         self.grbJoints_2.setObjectName(u"grbJoints_2")
-        self.verticalLayout_41 = QVBoxLayout(self.grbJoints_2)
-        self.verticalLayout_41.setObjectName(u"verticalLayout_41")
+        self.gridLayout_74 = QGridLayout(self.grbJoints_2)
+        self.gridLayout_74.setObjectName(u"gridLayout_74")
         self.gridLayout_71 = QGridLayout()
         self.gridLayout_71.setObjectName(u"gridLayout_71")
         self.label_92 = QLabel(self.grbJoints_2)
@@ -3599,27 +3660,33 @@ class Ui_MainWindow(object):
         self.gridLayout_71.addWidget(self.Edit_Body_I_Boolean, 0, 1, 1, 1)
 
 
-        self.verticalLayout_41.addLayout(self.gridLayout_71)
+        self.gridLayout_74.addLayout(self.gridLayout_71, 0, 0, 1, 1)
 
-        self.horizontalLayout_5 = QHBoxLayout()
-        self.horizontalLayout_5.setObjectName(u"horizontalLayout_5")
+        self.verticalLayout_41 = QVBoxLayout()
+        self.verticalLayout_41.setObjectName(u"verticalLayout_41")
         self.btnUniteBodies = QPushButton(self.grbJoints_2)
         self.btnUniteBodies.setObjectName(u"btnUniteBodies")
 
-        self.horizontalLayout_5.addWidget(self.btnUniteBodies)
+        self.verticalLayout_41.addWidget(self.btnUniteBodies)
+
+        self.btnCutOutBodies = QPushButton(self.grbJoints_2)
+        self.btnCutOutBodies.setObjectName(u"btnCutOutBodies")
+
+        self.verticalLayout_41.addWidget(self.btnCutOutBodies)
+
+        self.btnIntersectBodies = QPushButton(self.grbJoints_2)
+        self.btnIntersectBodies.setObjectName(u"btnIntersectBodies")
+
+        self.verticalLayout_41.addWidget(self.btnIntersectBodies)
 
         self.btnCleanBoolBodies = QPushButton(self.grbJoints_2)
         self.btnCleanBoolBodies.setObjectName(u"btnCleanBoolBodies")
         self.btnCleanBoolBodies.setIcon(icon4)
 
-        self.horizontalLayout_5.addWidget(self.btnCleanBoolBodies)
-
-        self.horizontalSpacer_27 = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-
-        self.horizontalLayout_5.addItem(self.horizontalSpacer_27)
+        self.verticalLayout_41.addWidget(self.btnCleanBoolBodies)
 
 
-        self.verticalLayout_41.addLayout(self.horizontalLayout_5)
+        self.gridLayout_74.addLayout(self.verticalLayout_41, 1, 0, 1, 1)
 
 
         self.verticalLayout_42.addWidget(self.grbJoints_2)
@@ -3654,7 +3721,7 @@ class Ui_MainWindow(object):
         MainWindow.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dckTraceback)
         self.dckTreeHierarchy = QDockWidget(MainWindow)
         self.dckTreeHierarchy.setObjectName(u"dckTreeHierarchy")
-        self.dckTreeHierarchy.setMinimumSize(QSize(98, 80))
+        self.dckTreeHierarchy.setMinimumSize(QSize(98, 122))
         self.dockWidgetContents = QWidget()
         self.dockWidgetContents.setObjectName(u"dockWidgetContents")
         self.verticalLayout_43 = QVBoxLayout(self.dockWidgetContents)
@@ -3822,6 +3889,10 @@ class Ui_MainWindow(object):
         self.btnBoolean.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Create rigid Connecting Rod (Link) with defined dimensions</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
         self.btnBoolean.setText(QCoreApplication.translate("MainWindow", u"Boolean", None))
+#if QT_CONFIG(tooltip)
+        self.btnPlane.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Create a Plane </p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnPlane.setText(QCoreApplication.translate("MainWindow", u"Plane", None))
         self.tabWidget.setTabText(self.tabWidget.indexOf(self.tabBodies), QCoreApplication.translate("MainWindow", u"Bodies", None))
 #if QT_CONFIG(tooltip)
         self.btnRevoluteJt.setToolTip(QCoreApplication.translate("MainWindow", u"Create a Revolute Joint", None))
@@ -3960,6 +4031,10 @@ class Ui_MainWindow(object):
         self.chkApplyAllDensity.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>If checked, the specified Density will be applied to all Bodies, and the Mass properties will be recalculated</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
         self.chkApplyAllDensity.setText(QCoreApplication.translate("MainWindow", u"Apply Overall Density", None))
+#if QT_CONFIG(tooltip)
+        self.btnEditPrimitive.setToolTip(QCoreApplication.translate("MainWindow", u"Change the Body Color", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnEditPrimitive.setText(QCoreApplication.translate("MainWindow", u"Edit Primitive", None))
         self.txbBodyProperties.setHtml(QCoreApplication.translate("MainWindow", u"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n"
 "<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\n"
 "p, li { white-space: pre-wrap; }\n"
@@ -4679,6 +4754,8 @@ class Ui_MainWindow(object):
         self.btnAddContact.setToolTip(QCoreApplication.translate("MainWindow", u"Create new Contact", None))
 #endif // QT_CONFIG(tooltip)
         self.btnAddContact.setText(QCoreApplication.translate("MainWindow", u"Add Contact", None))
+        self.rbnCAD_Mesh.setText(QCoreApplication.translate("MainWindow", u"CAD Mesh", None))
+        self.rbnNativeGeometry.setText(QCoreApplication.translate("MainWindow", u"Native Geometry", None))
         self.lblContactStiffness.setText(QCoreApplication.translate("MainWindow", u"Stiffness, N/mm^e", None))
 #if QT_CONFIG(tooltip)
         self.Edit_ContactStiffness.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define Contact Stiffness (k) for the normal force calculation</p></body></html>", None))
@@ -4860,6 +4937,7 @@ class Ui_MainWindow(object):
 #endif // QT_CONFIG(tooltip)
         self.chkEnabledGearPair.setText(QCoreApplication.translate("MainWindow", u"Enabled", None))
         self.grbPrimitives.setTitle(QCoreApplication.translate("MainWindow", u"Primitives", None))
+        self.label_103.setText(QCoreApplication.translate("MainWindow", u"Name   ", None))
         self.label_109.setText(QCoreApplication.translate("MainWindow", u"Anchor RF", None))
 #if QT_CONFIG(tooltip)
         self.Edit_RFPrimitive.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Reference Frame as a geometric center of symmetry of the new Body</p></body></html>", None))
@@ -4881,6 +4959,7 @@ class Ui_MainWindow(object):
         self.cmbPrimitiveType.setItemText(4, QCoreApplication.translate("MainWindow", u"Torus", None))
         self.cmbPrimitiveType.setItemText(5, QCoreApplication.translate("MainWindow", u"Truncated Cone", None))
         self.cmbPrimitiveType.setItemText(6, QCoreApplication.translate("MainWindow", u"Link", None))
+        self.cmbPrimitiveType.setItemText(7, QCoreApplication.translate("MainWindow", u"Plane", None))
 
 #if QT_CONFIG(tooltip)
         self.cmbPrimitiveType.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Primitive Type to create</p></body></html>", None))
@@ -4897,10 +4976,12 @@ class Ui_MainWindow(object):
 #if QT_CONFIG(tooltip)
         self.dsbPrimDim3.setToolTip(QCoreApplication.translate("MainWindow", u"Define the Dimension", None))
 #endif // QT_CONFIG(tooltip)
+        self.chkPrimitiveOption.setText(QCoreApplication.translate("MainWindow", u"Option Primitive", None))
 #if QT_CONFIG(tooltip)
         self.btnCreatePrimitive.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Create new Primitive with specified dimensions.</p><p>Note: once the Body is created, its dimensions cannot be modified.</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
         self.btnCreatePrimitive.setText(QCoreApplication.translate("MainWindow", u"Create Primitive", None))
+        self.btnUpdatePrimitive.setText("")
         self.grbForcesTorques_2.setTitle(QCoreApplication.translate("MainWindow", u"Joint Motion definition", None))
         self.label_111.setText(QCoreApplication.translate("MainWindow", u"Name   ", None))
 #if QT_CONFIG(tooltip)
@@ -4955,13 +5036,25 @@ class Ui_MainWindow(object):
         self.Edit_Body_I_Boolean.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define first Body for Boolean operation</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
 #if QT_CONFIG(tooltip)
-        self.btnUniteBodies.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Crate new Body as a new united CAD mesh of the selected Body_I and Body_J.</p><p>If Body_I and Body_J do not intersect, the new Body will not created.</p><p>In any case, the original Body_I and Body_J remain untouched.</p></body></html>", None))
+        self.btnUniteBodies.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Create new Body as a new united CAD mesh of the selected Body_I and Body_J.</p><p>If Body_I and Body_J do not intersect, the new Body will not created.</p><p>In any case, the original Body_I and Body_J remain untouched.</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
         self.btnUniteBodies.setText(QCoreApplication.translate("MainWindow", u"Unite as New Body", None))
 #if QT_CONFIG(tooltip)
+        self.btnCutOutBodies.setToolTip(QCoreApplication.translate("MainWindow", u"Create new Body: Cut out Body_J from Body_I.\n"
+"If Body_I and Body_J do not intersect, the new Body will not created.\n"
+"In any case, the original Body_I and Body_J remain untouched.", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnCutOutBodies.setText(QCoreApplication.translate("MainWindow", u"Cut out Bodies", None))
+#if QT_CONFIG(tooltip)
+        self.btnIntersectBodies.setToolTip(QCoreApplication.translate("MainWindow", u"Create a new Body as Intersection of Body_J and Body_I.\n"
+"If Body_I and Body_J do not intersect, the new Body will not created.\n"
+"In any case, the original Body_I and Body_J remain untouched.", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnIntersectBodies.setText(QCoreApplication.translate("MainWindow", u"Intersect Bodies", None))
+#if QT_CONFIG(tooltip)
         self.btnCleanBoolBodies.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Clear the fields for bodies selection.</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
-        self.btnCleanBoolBodies.setText(QCoreApplication.translate("MainWindow", u"Clean", None))
+        self.btnCleanBoolBodies.setText(QCoreApplication.translate("MainWindow", u"Clean selection", None))
         self.txbTraceback.setMarkdown(QCoreApplication.translate("MainWindow", u"Welcome to SimPhant!\n"
 "\n"
 "", None))

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.11.1
+#  Version: 2026.12.0
 #  Module: main.py
 #  Description:
 #     Main entry point for the SimPhant application. Initializes and runs the main window.
@@ -42,15 +42,18 @@ from pyvistaqt import QtInteractor
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtGui import QDesktopServices, QPainter, QPixmap, QPalette
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QMainWindow, QFileDialog, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QMainWindow, QFileDialog, QVBoxLayout, QHBoxLayout,
+                               QGridLayout, QComboBox, QDialogButtonBox,
                                QTreeWidgetItem, QColorDialog, QInputDialog, QMessageBox,
-                               QDialog, QLabel, QPushButton) # <--- Added InputDialog and MessageBox
+                               QDialog, QLabel, QPushButton)
 
 from ui_main_window import Ui_MainWindow
 from unit_rigidbody import RigidBody, MMtoM, DEFAULT_DENSITY
 from unit_kinematics import RFrame  
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
-from unit_collision import ContactPair
+from manifold3d import Error as ManifoldError, Manifold, Mesh64
+from unit_collision import ContactPair, supports_native_contact
 
 from unit_kinematics import RFrame
 from unit_forces import Force, ForceType, ForceFrame  
@@ -67,7 +70,7 @@ import unit_urdf_import
 APP_NAME = "SimPhant"
 APP_MAIN_WINDOW_TITLE = "SimPhant Physics Engine - MBD Simulator"
 APP_DESCRIPTION = "Multibody Dynamics (MBD) Physics Engine & Simulation Environment"
-APP_VERSION = "2026.11.1"
+APP_VERSION = "2026.12.0"
 APP_RELEASE_DATE = "XXXX/XX/XX" # Placeholder for the actual release date
 APP_LICENSE = "GNU General Public License v3.0"
 APP_CREDITS_NAME = "Valeriy Shapovalov"
@@ -283,6 +286,118 @@ def parse_ui_float(text_value):
     # 3. Cast to float (will still raise ValueError if the user typed letters)
     return float(clean_str)
         
+class StlImportOptionsDialog(QDialog):
+    """Compact dialog for choosing STL source units and body-splitting mode with smart defaults."""
+    UNIT_SPECS = [
+        ("mm", "Millimeters (mm) — Standard CAD [×1]", 1.0),
+        ("m", "Meters (m) — ROS / URDF / SI [×1000 → mm]", 1000.0),
+        ("cm", "Centimeters (cm) [×10 → mm]", 10.0),
+        ("in", "Inches (in) [×25.4 → mm]", 25.4),
+    ]
+
+    def __init__(self, filename: str, analysis: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Import STL Options")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+        self._analysis = analysis
+
+        dark = is_dark_app_theme(self)
+        blue_hex = "#66d9ef" if dark else "#0550ae"
+        green_hex = "#a6e22e" if dark else "#116329"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        ext = analysis["extents"]
+        n_faces = analysis["n_faces"]
+        lbl_info = QLabel(
+            f"<b>File:</b> {filename} &nbsp; ({n_faces:,} triangles)<br>"
+            f"<b>Raw File Bounding Box:</b> {ext[0]:.4g} × {ext[1]:.4g} × {ext[2]:.4g} (file units)"
+        )
+        lbl_info.setWordWrap(True)
+        layout.addWidget(lbl_info)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+
+        grid.addWidget(QLabel("Source File Units:"), 0, 0)
+        self.cmbUnits = QComboBox()
+        for code, label, scale in self.UNIT_SPECS:
+            self.cmbUnits.addItem(label, (code, scale))
+        default_unit = analysis["default_unit"]
+        for i in range(self.cmbUnits.count()):
+            if self.cmbUnits.itemData(i)[0] == default_unit:
+                self.cmbUnits.setCurrentIndex(i)
+                break
+        self.cmbUnits.setToolTip("Select the length unit in which the STL file was exported.")
+        grid.addWidget(self.cmbUnits, 0, 1)
+
+        self.lblScaledPreview = QLabel("")
+        self.lblScaledPreview.setWordWrap(True)
+        self.lblScaledPreview.setStyleSheet(f"color: {green_hex}; font-weight: bold;")
+        grid.addWidget(self.lblScaledPreview, 1, 0, 1, 2)
+
+        grid.addWidget(QLabel("Import Mode:"), 2, 0)
+        self.cmbMode = QComboBox()
+        self.cmbMode.addItem(
+            f"Single Rigid Body (Keep entire STL as 1 body, {n_faces:,} faces)",
+            "single",
+        )
+        n_valid = analysis["n_valid_parts"]
+        n_drop = analysis["n_dropped_fragments"]
+        if n_drop > 0:
+            split_label = f"Split Assembly ({n_valid} valid part(s); ignores {n_drop} stray open fragment(s))"
+        else:
+            split_label = f"Split Assembly ({n_valid} separate body/bodies)"
+        self.cmbMode.addItem(split_label, "split")
+        self.cmbMode.setCurrentIndex(1 if analysis["default_split"] else 0)
+        self.cmbMode.setToolTip(
+            "Choose 'Single Rigid Body' for individual parts/links (including URDF/ROS visual meshes), "
+            "or 'Split Assembly' for multi-part CAD assemblies exported in one STL."
+        )
+        grid.addWidget(self.cmbMode, 2, 1)
+
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+
+        if default_unit == "m":
+            lbl_hint = QLabel(
+                "Note: Small raw coordinates (< 5.0) were detected, so 'Meters (m)' was preselected automatically."
+            )
+            lbl_hint.setWordWrap(True)
+            lbl_hint.setStyleSheet(f"color: {blue_hex}; font-size: 11px;")
+            layout.addWidget(lbl_hint)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("Import")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.cmbUnits.currentIndexChanged.connect(self._update_size_preview)
+        self._update_size_preview()
+
+    def _update_size_preview(self):
+        _, scale = self.cmbUnits.currentData()
+        ext_mm = self._analysis["extents"] * float(scale)
+        self.lblScaledPreview.setText(
+            f"Resulting Size in SimPhant:  {ext_mm[0]:.2f} × {ext_mm[1]:.2f} × {ext_mm[2]:.2f} mm"
+        )
+
+    def selected_options(self) -> tuple[float, bool]:
+        """Returns `(scale_to_mm, split_parts)`."""
+        _, scale = self.cmbUnits.currentData()
+        split_parts = (self.cmbMode.currentData() == "split")
+        return float(scale), bool(split_parts)
+
+
 class PhysicsEngineMain(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -503,6 +618,8 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnBoolean.clicked.connect(self.show_Boolean_page)
         self.ui.btnCleanBoolBodies.clicked.connect(self.clean_boolean_body_fields)
         self.ui.btnUniteBodies.clicked.connect(self.unite_bodies_from_ui)
+        self.ui.btnCutOutBodies.clicked.connect(self.cut_out_bodies_from_ui)
+        self.ui.btnIntersectBodies.clicked.connect(self.intersect_bodies_from_ui)
         
         
         self.ui.btnHelicalGear.clicked.connect(lambda: self.prepare_new_gear(0))
@@ -516,12 +633,30 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnTorus.clicked.connect(lambda: self.prepare_new_primitive(4))
         self.ui.btnCone.clicked.connect(lambda: self.prepare_new_primitive(5))
         self.ui.btnLink.clicked.connect(lambda: self.prepare_new_primitive(6))
+        if hasattr(self.ui, 'btnPlane'):
+            self.ui.btnPlane.clicked.connect(lambda: self.prepare_new_primitive(7))
         
         
         self.ui.btnGearJoint.clicked.connect(self.show_GearJoint_page)
-        # --- Primitives Generator Connection ---
+        # --- Primitives Generator & Parametric Editor Connections ---
         if hasattr(self.ui, 'btnCreatePrimitive'):
             self.ui.btnCreatePrimitive.clicked.connect(self.create_primitive_from_ui)
+            self.ui.btnCreatePrimitive.setToolTip(
+                "<html><head/><body><p>Create a new parametric Primitive with the specified dimensions.</p></body></html>"
+            )
+        if hasattr(self.ui, 'btnUpdatePrimitive'):
+            self.ui.btnUpdatePrimitive.clicked.connect(self.update_primitive_from_ui)
+            self.ui.btnUpdatePrimitive.setEnabled(False)
+            self.ui.btnUpdatePrimitive.setToolTip(
+                "<html><head/><body><p>Update dimensions and recalculate mass/inertia of the active Primitive.</p></body></html>"
+            )
+        if hasattr(self.ui, 'chkPrimitiveOption'):
+            self.ui.chkPrimitiveOption.setVisible(False)
+            self.ui.chkPrimitiveOption.toggled.connect(self.on_primitive_option_toggled)
+        if hasattr(self.ui, 'btnEditPrimitive'):
+            self.ui.btnEditPrimitive.setVisible(False)
+            self.ui.btnEditPrimitive.setToolTip("Edit parametric dimensions of this Primitive")
+            self.ui.btnEditPrimitive.clicked.connect(self.open_edit_primitive_panel)
         # --- Hook up the dynamic dimension labels! ---
         if hasattr(self.ui, 'cmbPrimitiveType'):
             self.ui.cmbPrimitiveType.currentIndexChanged.connect(self.on_primitive_type_changed)
@@ -553,6 +688,13 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnContact.clicked.connect(self.prepare_new_contact)
         self.ui.btnRenameContact.clicked.connect(self.rename_contact)
         self.ui.chkEnabledContact.toggled.connect(self.toggle_contact_enabled)
+        if hasattr(self.ui, 'rbnCAD_Mesh') and hasattr(self.ui, 'rbnNativeGeometry'):
+            self.ui.rbnCAD_Mesh.setToolTip("Evaluate collisions using the 3D CAD / STL solid mesh geometry.")
+            self.ui.rbnNativeGeometry.setToolTip(
+                "Evaluate collisions analytically using exact parametric Primitive equations."
+            )
+            self.ui.rbnCAD_Mesh.toggled.connect(self._on_contact_geometry_radio_toggled)
+            self.ui.rbnNativeGeometry.toggled.connect(self._on_contact_geometry_radio_toggled)
         
         # --- Toggle Friction Frame ---
         self.ui.chkContactFriction.toggled.connect(self.ui.frmContactFriction.setEnabled)
@@ -684,6 +826,7 @@ class PhysicsEngineMain(QMainWindow):
             tree_item=ground_tree_item, density=0.0, is_ground=True
         )
         self.physics_bodies["Ground"] = ground_body
+        self._sync_contact_geometry_mode_ui(prefer_native=False)
 
         # Parallel projection in the Viewport is often preferred for engineering applications to avoid perspective distortion.
         self.plotter.enable_parallel_projection()
@@ -768,6 +911,7 @@ class PhysicsEngineMain(QMainWindow):
             self.ui.btnXZ_view: "Slide54.svg",
             self.ui.btnRobotic_IK: "Slide55.svg",
             self.ui.btnImportURDF: "Slide56.svg",
+            self.ui.btnPlane: "Slide57.svg",
 
         }
         self._install_theme_change_hooks()
@@ -883,7 +1027,7 @@ class PhysicsEngineMain(QMainWindow):
         # ==========================================
         # If the scale hasn't changed (e.g., the user is just rotating or panning), 
         # instantly abort to save massive CPU/GPU resources!
-        if hasattr(self, '_last_base_scale') and abs(self._last_base_scale - base_scale) < 1e-6:
+        if getattr(self, '_last_base_scale', None) is not None and abs(self._last_base_scale - base_scale) < 1e-6:
             return
             
         # Update the memory with the new scale
@@ -1350,27 +1494,100 @@ class PhysicsEngineMain(QMainWindow):
         except Exception as e:
             print(f"Error loading OBJ file: {e}")
 
+    @staticmethod
+    def _analyze_and_filter_stl_mesh(loaded_mesh):
+        """
+        Inspects a raw `trimesh.Trimesh` loaded from STL to:
+          1) Auto-detect likely units (`'m'` when max raw extent < 5.0, else `'mm'`).
+          2) Separate genuine 3D solid parts from degenerate 1-3 triangle stray fragments
+             when splitting multi-body assemblies.
+        """
+        extents = (
+            np.asarray(loaded_mesh.extents, dtype=float)
+            if getattr(loaded_mesh, "extents", None) is not None
+            else np.zeros(3, dtype=float)
+        )
+        max_ext = float(np.max(extents)) if extents.size == 3 else 0.0
+        n_faces = int(len(loaded_mesh.faces))
+
+        raw_parts = loaded_mesh.split(only_watertight=False) if n_faces > 0 else []
+        watertight_parts = [p for p in raw_parts if p.is_watertight and len(p.faces) >= 4]
+        max_part_faces = max((len(p.faces) for p in raw_parts), default=0)
+        min_open_faces = max(12, int(round(0.01 * max_part_faces)))
+
+        valid_parts = [
+            p for p in raw_parts
+            if len(p.faces) >= 4 and (p.is_watertight or len(p.faces) >= min_open_faces)
+        ]
+        if not valid_parts and raw_parts:
+            valid_parts = [p for p in raw_parts if len(p.faces) >= 4] or [loaded_mesh.copy()]
+
+        return {
+            "n_faces": n_faces,
+            "extents": extents,
+            "max_extent": max_ext,
+            "raw_parts": raw_parts,
+            "valid_parts": valid_parts,
+            "n_valid_parts": len(valid_parts),
+            "n_dropped_fragments": max(0, len(raw_parts) - len(valid_parts)),
+            "default_unit": "m" if (0.0 < max_ext < 5.0) else "mm",
+            "default_split": bool(len(watertight_parts) >= 2),
+        }
+
+    @classmethod
+    def _prepare_stl_import_meshes(cls, loaded_mesh, scale_to_mm: float = 1.0, split_parts: bool = False):
+        """Scales `loaded_mesh` into SimPhant `mm` and returns `(meshes_to_import, dropped_count)`."""
+        if split_parts:
+            analysis = cls._analyze_and_filter_stl_mesh(loaded_mesh)
+            meshes = [p.copy() for p in analysis["valid_parts"]]
+            dropped = analysis["n_dropped_fragments"]
+        else:
+            meshes = [loaded_mesh.copy()]
+            dropped = 0
+
+        if abs(float(scale_to_mm) - 1.0) > 1e-12:
+            for m in meshes:
+                m.apply_scale(float(scale_to_mm))
+
+        return meshes, dropped
+
     def import_cad_universal(self):
-        """ Option 1: Universal Topological Splitter for STL, PLY, and generic OBJ files. """
-        # .obj and .ply files do not work here :(
+        """ Universal STL importer supporting unit scaling (mm/m/cm/in) and single-body vs assembly splitting. """
         default_dir = self._get_existing_working_dir()
-            
-        file_filter = "CAD Files (*.stl);;All Files (*)" # .obj and .ply files do not work here :(
-        file_path, _ = QFileDialog.getOpenFileName(self, "Import CAD (*.stl)", default_dir, file_filter)      
-        if not file_path: return
+
+        file_filter = "CAD Files (*.stl);;All Files (*)"
+        file_path, _ = QFileDialog.getOpenFileName(self, "Import CAD (*.stl)", default_dir, file_filter)
+        if not file_path:
+            return
 
         try:
             original_cad_name = os.path.splitext(os.path.basename(file_path))[0]
-            
-            # 1. Force the file to load as a single, flattened mesh
+
+            # 1. Force the file to load as a single triangulated mesh
             loaded_mesh = trimesh.load(file_path, force='mesh')
-            
-            # 2. Split the mesh mathematically based on vertex connectivity
-            split_meshes = loaded_mesh.split(only_watertight=False)
-            
-            # --- Pass to the Master Pipeline! ---
-            self._process_imported_meshes(split_meshes, original_cad_name)
-            
+            if loaded_mesh is None or loaded_mesh.is_empty or len(loaded_mesh.faces) == 0:
+                QMessageBox.warning(self, "Import Warning", f"STL file '{os.path.basename(file_path)}' contains no triangles.")
+                return
+
+            # 2. Analyze mesh dimensions & connected components and ask user to confirm options
+            analysis = self._analyze_and_filter_stl_mesh(loaded_mesh)
+            dlg = StlImportOptionsDialog(os.path.basename(file_path), analysis, parent=self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            scale_to_mm, split_parts = dlg.selected_options()
+
+            # 3. Prepare scaled mesh(es) and invalidate any stale simulation results
+            target_meshes, dropped = self._prepare_stl_import_meshes(
+                loaded_mesh, scale_to_mm=scale_to_mm, split_parts=split_parts
+            )
+            if hasattr(self, 'invalidate_results'):
+                self.invalidate_results()
+
+            # 4. Pass to the Master Pipeline!
+            self._process_imported_meshes(target_meshes, original_cad_name)
+            if dropped > 0:
+                print(f"Ignored {dropped} degenerate stray triangle fragment(s) during assembly split of '{original_cad_name}'.")
+
         except Exception as e:
             QMessageBox.critical(self, "Import Error", f"Failed to import CAD file:\n{str(e)}")
             import traceback
@@ -1438,12 +1655,14 @@ class PhysicsEngineMain(QMainWindow):
             self._create_gravity_force_for_body(body)
         
         # 7. Finalize UI and Camera
-        self.update_rframe_scales() 
         self.ui.Edit_GravityX.setText("0.0")
         self.ui.Edit_GravityY.setText("-9.81")
         self.ui.Edit_GravityZ.setText("0.0")
         
         self.plotter.reset_camera()
+        self._last_base_scale = None
+        self.update_rframe_scales()
+        self.plotter.render()
         print(f"Imported {blocks_processed} distinct bodies from '{original_cad_name}'.")        
 
     # ==========================================
@@ -1851,6 +2070,14 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.Edit_RFForce.setText("")
         if hasattr(self.ui, 'Edit_GearPairName'):
             self.ui.Edit_GearPairName.setText("")
+        if hasattr(self.ui, 'btnEditPrimitive'):
+            self.ui.btnEditPrimitive.setVisible(False)
+        if hasattr(self.ui, 'Edit_PrimitiveName'):
+            self.ui.Edit_PrimitiveName.setText("")
+        if hasattr(self.ui, 'btnUpdatePrimitive'):
+            self.ui.btnUpdatePrimitive.setEnabled(False)
+        if hasattr(self.ui, 'btnCreatePrimitive'):
+            self.ui.btnCreatePrimitive.setEnabled(True)
         
         # Assign 0-values
         self.ui.EditDensity.setText("0")
@@ -1897,21 +2124,35 @@ class PhysicsEngineMain(QMainWindow):
         self.plotter.render()
 
     def display_body_properties(self, body):
-        
         I_mm2 = body.inertia_tensor * 1000000.0
         P_mm2 = body.principal_inertia * 1000000.0
         Check_mm2 = body.I_check * 1000000.0
 
         # --- Convert solver volume (m³) back to UI volume (mm³) ---
         vol_mm3 = body.volume * 1e9
-        
+        prim_spec = getattr(body, 'primitive_spec', None)
+        prim_line = f"<b>Primitive:</b> {prim_spec.summary_text()}<br>" if prim_spec is not None else ""
+        if getattr(body, 'is_static', False):
+            n_glob = body.principal_axes[:, 2]
+            mass_block = (
+                f"<b>Status:</b> Fixed to Ground (Zero Velocity)<br>"
+                f"<b>Mass:</b> &infin; kg<br>"
+                f"<b>Outward Normal (+Z Empty Space):</b> "
+                f"[{n_glob[0]:.4f}, {n_glob[1]:.4f}, {n_glob[2]:.4f}]<br>"
+            )
+        else:
+            mass_block = (
+                f"<b>Density:</b> {body.density:.2f} kg/(m³)<br>"
+                f"<b>Mass:</b> {body.mass:.4f} kg<br>"
+                f"<b>Volume:</b> {vol_mm3:,.2f} mm³<br>"
+            )
+
         html = f"""
         <div style="font-family: 'Segoe UI', sans-serif; font-size: 12px;"> 
             <b>--- Body Properties ---</b><br>
             <b>Name:</b> {body.name}<br>
-            <b>Density:</b> {body.density:.2f} kg/(m³)<br>
-            <b>Mass:</b> {body.mass:.4f} kg<br>
-            <b>Volume:</b> {vol_mm3:,.2f} mm³<br>
+            {prim_line}
+            {mass_block}
             <b>CoG, mm:</b> X: {body.cog[0]*MMtoM:.4f} | Y: {body.cog[1]*MMtoM:.4f} | Z: {body.cog[2]*MMtoM:.4f}<br><br>
             
             <b>Inertia Tensor [I] (w.r.t CoG), kg*mm²:</b><br>
@@ -2003,8 +2244,10 @@ class PhysicsEngineMain(QMainWindow):
                 if is_body and item_name != "Ground":
                     if not self.ui.Edit_BodyI_Contact.text():
                         self.ui.Edit_BodyI_Contact.setText(item_name)
+                        self._sync_contact_geometry_mode_ui(prefer_native=None)
                     elif self.ui.Edit_BodyI_Contact.text() != item_name:
-                        self.ui.Edit_BodyJ_Contact.setText(item_name)            
+                        self.ui.Edit_BodyJ_Contact.setText(item_name)
+                        self._sync_contact_geometry_mode_ui(prefer_native=None)
                         
             # --- Check if the Gear page is currently active ---
             elif self.ui.stckProperties.currentIndex() == 9:
@@ -2026,9 +2269,10 @@ class PhysicsEngineMain(QMainWindow):
                 if is_joint:
                     self.ui.Edit_MotionJoint.setText(item_name)
                     
-            # --- Auto-Fill for Primitives Page ---
+            # --- Auto-Fill for Primitives Page (only while defining a new Primitive) ---
             elif hasattr(self.ui, 'Edit_RFPrimitive') and self.ui.Edit_RFPrimitive.isVisible():
-                if is_rframe:
+                is_defining_new = not (hasattr(self.ui, 'Edit_PrimitiveName') and self.ui.Edit_PrimitiveName.text().strip())
+                if is_rframe and is_defining_new:
                     if not self.ui.Edit_RFPrimitive.text():
                         self.ui.Edit_RFPrimitive.setText(item_name)
                     elif self.ui.Edit_RFPrimitive.text() != item_name:
@@ -2232,6 +2476,10 @@ class PhysicsEngineMain(QMainWindow):
             self.ui.chkVisible.blockSignals(False)
             
             self.ui.cmbForceAnchorXYZ.setEnabled(True)
+            if hasattr(self.ui, 'btnEditPrimitive'):
+                self.ui.btnEditPrimitive.setVisible(
+                    (not body.is_ground) and (getattr(body, 'primitive_spec', None) is not None)
+                )
             self.display_body_properties(body)
         
             # --- Populate Initial Velocities ---
@@ -2524,6 +2772,9 @@ class PhysicsEngineMain(QMainWindow):
             self.ui.chkCandidateReduction.setChecked(getattr(contact, 'contact_candidate_reduction_enabled', True))
             self.ui.chkCandidateReduction.blockSignals(False)
             
+            self._sync_contact_geometry_mode_ui(
+                prefer_native=getattr(contact, 'use_native_geometry', False)
+            )
             # --- Load Penetration Depth: SI (m) -> UI (mm) ---
             self.ui.Edit_PenetrationDepth.setText(f"{getattr(contact, 'd_max_m', 0.0001) * 1000.0:.3f}")
     
@@ -3059,8 +3310,8 @@ class PhysicsEngineMain(QMainWindow):
 
     def _body_to_world_polydata(self, body):
         """Builds a world-space PyVista mesh from the body's local render mesh."""
-        if body.is_ground or body.mesh is None:
-            raise ValueError("Ground or empty bodies cannot participate in boolean union.")
+        if body.is_ground or getattr(body, 'is_plane', False) or body.mesh is None:
+            raise ValueError("Ground, infinite Planes, or empty bodies cannot participate in solid boolean operations.")
 
         world_mesh = body.mesh.copy()
         world_mesh = world_mesh.extract_surface(algorithm='dataset_surface').triangulate().clean()
@@ -3096,7 +3347,7 @@ class PhysicsEngineMain(QMainWindow):
 
     def _create_gravity_force_for_body(self, body, enabled=None, visible=None):
         """Creates the standard gravity force for a body using the current project gravity state."""
-        if body.is_ground:
+        if body.is_ground or getattr(body, 'is_static', False):
             return None
 
         if any(f.parent_body == body and getattr(f, 'is_gravity', False) for f in self.forces_list):
@@ -3132,52 +3383,220 @@ class PhysicsEngineMain(QMainWindow):
         self.forces_list.append(grav_force)
         return grav_force
 
-    def _build_union_trimesh(self, body_i, body_j):
-        """Builds a boolean-unioned trimesh, preferring Manifold when available."""
-        mesh_i_tm = self._body_to_world_trimesh(body_i)
-        mesh_j_tm = self._body_to_world_trimesh(body_j)
-        if mesh_i_tm is None or mesh_j_tm is None:
-            raise ValueError("Failed to prepare one or both bodies for boolean union.")
+    @staticmethod
+    def _trimesh_to_manifold_solid(mesh):
+        """Converts a trimesh solid to a validated Manifold64 solid, or returns None."""
+        if mesh is None or len(mesh.faces) < 4 or not np.all(np.isfinite(mesh.vertices)):
+            return None
+        solid = Manifold(Mesh64(
+            vert_properties=np.ascontiguousarray(mesh.vertices, dtype=np.float64),
+            tri_verts=np.ascontiguousarray(mesh.faces, dtype=np.uint64),
+        ))
+        if solid.status() == ManifoldError.NoError and not solid.is_empty():
+            return solid
+        return None
+
+    @staticmethod
+    def _cap_open_boundary_loops(mesh):
+        """Closes simple open boundary loops when no non-manifold edges remain."""
+        edges_sorted = mesh.edges_sorted
+        if len(edges_sorted) == 0:
+            return mesh
+        _, edge_inv, edge_counts = np.unique(edges_sorted, axis=0, return_inverse=True, return_counts=True)
+        if np.any(edge_counts > 2):
+            return mesh
+        boundary_edges = mesh.edges[edge_counts[edge_inv] == 1]
+        if len(boundary_edges) == 0:
+            return mesh
+
+        next_map = {}
+        for u, v in boundary_edges:
+            next_map.setdefault(int(u), []).append(int(v))
+
+        visited = set()
+        new_verts = list(mesh.vertices)
+        new_faces = list(mesh.faces)
+        for u, v in boundary_edges:
+            start_key = (int(u), int(v))
+            if start_key in visited:
+                continue
+            loop = [int(u)]
+            cur_u, cur_v = int(u), int(v)
+            visited.add((cur_u, cur_v))
+            while cur_v != loop[0] and len(loop) <= len(boundary_edges) + 1:
+                loop.append(cur_v)
+                candidates = [nxt for nxt in next_map.get(cur_v, []) if (cur_v, nxt) not in visited]
+                if not candidates:
+                    break
+                nxt = candidates[0]
+                visited.add((cur_v, nxt))
+                cur_u, cur_v = cur_v, nxt
+            if cur_v == loop[0] and len(loop) >= 3:
+                if len(loop) == 3:
+                    new_faces.append([loop[0], loop[2], loop[1]])
+                else:
+                    center_idx = len(new_verts)
+                    new_verts.append(np.mean(mesh.vertices[loop], axis=0))
+                    for k in range(len(loop)):
+                        a = loop[k]
+                        b = loop[(k + 1) % len(loop)]
+                        new_faces.append([b, a, center_idx])
+
+        if len(new_faces) == len(mesh.faces):
+            return mesh
+        return trimesh.Trimesh(vertices=np.asarray(new_verts, dtype=float), faces=np.asarray(new_faces, dtype=np.int64), process=True)
+
+    @classmethod
+    def _weld_and_repair_trimesh(cls, mesh, weld_tol=0.0):
+        """Welds close seam vertices, prunes dangling non-manifold flaps, and closes small holes on a copy."""
+        cand = mesh.copy()
+        if weld_tol > 0.0 and len(cand.vertices) > 0:
+            pairs = cKDTree(cand.vertices).query_pairs(r=weld_tol, output_type='ndarray')
+            if len(pairs) > 0:
+                parent = np.arange(len(cand.vertices))
+
+                def find(idx):
+                    while parent[idx] != idx:
+                        parent[idx] = parent[parent[idx]]
+                        idx = parent[idx]
+                    return idx
+
+                for a, b in pairs:
+                    ra, rb = find(int(a)), find(int(b))
+                    if ra != rb:
+                        parent[rb] = ra
+                roots = np.array([find(i) for i in range(len(cand.vertices))])
+                uniq, inv = np.unique(roots, return_inverse=True)
+                welded_verts = np.zeros((len(uniq), 3), dtype=float)
+                np.add.at(welded_verts, inv, cand.vertices)
+                welded_verts /= np.bincount(inv)[:, None]
+                cand = trimesh.Trimesh(vertices=welded_verts, faces=inv[cand.faces], process=False)
+
+        cand.update_faces(cand.nondegenerate_faces())
+        cand.update_faces(cand.unique_faces())
+        cand.remove_unreferenced_vertices()
+
+        for _ in range(10):
+            if len(cand.faces) == 0:
+                break
+            _, edge_inv, edge_counts = np.unique(cand.edges_sorted, axis=0, return_inverse=True, return_counts=True)
+            face_edge_counts = edge_counts[edge_inv].reshape((-1, 3))
+            n_open = (face_edge_counts == 1).sum(axis=1)
+            n_nonmanifold = (face_edge_counts >= 3).sum(axis=1)
+            dangling = (n_open >= 2) | ((n_open >= 1) & (n_nonmanifold >= 1))
+            if not np.any(dangling):
+                break
+            cand.update_faces(~dangling)
+            cand.remove_unreferenced_vertices()
+
+        if len(cand.faces) >= 4:
+            trimesh.repair.fix_winding(cand)
+            if not cand.is_watertight:
+                trimesh.repair.fill_holes(cand)
+                trimesh.repair.fix_winding(cand)
+            if not cand.is_watertight:
+                cand = cls._cap_open_boundary_loops(cand)
+                trimesh.repair.fix_winding(cand)
+            trimesh.repair.fix_normals(cand)
+            if cand.volume < 0.0:
+                cand.invert()
+        return cand
+
+    def _prepare_body_manifold_solid(self, body):
+        """Builds a validated world-space Manifold solid for a body, repairing CAD seam defects on a copy."""
+        mesh_tm = self._body_to_world_trimesh(body)
+        if mesh_tm is None or len(mesh_tm.faces) < 4:
+            raise ValueError(f"Body '{body.name}' does not have a valid 3D surface mesh.")
+
+        solid = self._trimesh_to_manifold_solid(mesh_tm)
+        if solid is not None:
+            return solid
+
+        max_extent = float(np.max(np.ptp(mesh_tm.vertices, axis=0))) if len(mesh_tm.vertices) > 0 else 1.0
+        max_extent = max(max_extent, 1e-6)
+        for rel_tol in (0.0, 1e-6, 1e-5, 1e-4, 5e-4, 1e-3):
+            repaired = self._weld_and_repair_trimesh(mesh_tm, weld_tol=max_extent * rel_tol)
+            solid = self._trimesh_to_manifold_solid(repaired)
+            if solid is not None:
+                return solid
+
+        base_repaired = self._weld_and_repair_trimesh(mesh_tm, weld_tol=max_extent * 1e-4)
+        total_area = float(base_repaired.area) if len(base_repaired.faces) > 0 else 0.0
+        valid_solids = []
+        kept_area = 0.0
+        for comp in base_repaired.split(only_watertight=False):
+            if len(comp.faces) < 4:
+                continue
+            comp_repaired = self._weld_and_repair_trimesh(comp, weld_tol=max_extent * 1e-4)
+            comp_solid = self._trimesh_to_manifold_solid(comp_repaired)
+            if comp_solid is not None:
+                valid_solids.append(comp_solid)
+                kept_area += float(comp.area)
+
+        if valid_solids and total_area > 0.0 and (kept_area / total_area) >= 0.70:
+            combined = valid_solids[0]
+            for comp_solid in valid_solids[1:]:
+                combined = combined + comp_solid
+            if combined.status() == ManifoldError.NoError and not combined.is_empty():
+                return combined
+
+        raise ValueError(
+            f"Body '{body.name}' has an open or non-manifold mesh that could not be repaired into a closed solid."
+        )
+
+    def _build_boolean_trimesh(self, body_i, body_j, operation):
+        """Builds a boolean trimesh ('union', 'difference', 'intersection') using Manifold64."""
+        solid_i = self._prepare_body_manifold_solid(body_i)
+        solid_j = self._prepare_body_manifold_solid(body_j)
 
         tol_volume = 1e-12
-
-        try:
-            import manifold3d  # noqa: F401
-
-            intersection_geom = trimesh.boolean.intersection([mesh_i_tm, mesh_j_tm], engine='manifold')
-            if intersection_geom is None or intersection_geom.is_empty or abs(intersection_geom.volume) <= tol_volume:
-                return None, "no_intersection"
-
-            union_geom = trimesh.boolean.union([mesh_i_tm, mesh_j_tm], engine='manifold')
-            if union_geom is None or union_geom.is_empty:
-                raise ValueError("Manifold boolean union returned an empty mesh.")
-
-            union_geom = trimesh.Trimesh(vertices=union_geom.vertices, faces=union_geom.faces, process=True)
-            if union_geom.volume < 0.0:
-                union_geom = trimesh.Trimesh(vertices=union_geom.vertices, faces=np.fliplr(union_geom.faces), process=True)
-
-            if not union_geom.is_watertight or abs(union_geom.volume) <= tol_volume:
-                raise ValueError("Manifold boolean union returned a non-watertight or zero-volume mesh.")
-
-            return union_geom, "manifold"
-
-        except Exception as manifold_exc:
-            logging.warning(f"Manifold boolean path unavailable or failed: {manifold_exc}")
-
-        mesh_i = self._body_to_world_polydata(body_i)
-        mesh_j = self._body_to_world_polydata(body_j)
-
-        intersection_surface = mesh_i.boolean_intersection(mesh_j)
-        intersection_geom = self._polydata_to_trimesh(intersection_surface)
-        if intersection_geom is None or abs(intersection_geom.volume) <= tol_volume:
+        intersection_solid = solid_i ^ solid_j
+        if intersection_solid.status() != ManifoldError.NoError:
+            raise ValueError(f"Boolean intersection check failed ({intersection_solid.status()}).")
+        if intersection_solid.is_empty() or abs(float(intersection_solid.volume())) <= tol_volume:
             return None, "no_intersection"
 
-        union_surface = mesh_i.boolean_union(mesh_j)
-        union_geom = self._polydata_to_trimesh(union_surface)
-        if union_geom is None or not union_geom.is_watertight or abs(union_geom.volume) <= tol_volume:
-            raise ValueError("PyVista boolean union produced an invalid mesh.")
+        if operation == "intersection":
+            result_solid = intersection_solid
+        elif operation == "union":
+            result_solid = solid_i + solid_j
+        elif operation == "difference":
+            result_solid = solid_i - solid_j
+        else:
+            raise ValueError(f"Unsupported boolean operation: {operation}")
 
-        return union_geom, "pyvista"
+        if result_solid.status() != ManifoldError.NoError:
+            raise ValueError(f"Boolean {operation} failed ({result_solid.status()}).")
+        if result_solid.is_empty() or abs(float(result_solid.volume())) <= tol_volume:
+            if operation == "difference":
+                return None, "empty_difference"
+            raise ValueError(f"Boolean {operation} produced an empty solid.")
+
+        mesh64 = result_solid.to_mesh64()
+        result_geom = trimesh.Trimesh(
+            vertices=np.asarray(mesh64.vert_properties[:, :3], dtype=float),
+            faces=np.asarray(mesh64.tri_verts, dtype=np.int64),
+            process=True,
+        )
+        if result_geom.volume < 0.0:
+            result_geom.invert()
+
+        if not result_geom.is_watertight or abs(result_geom.volume) <= tol_volume:
+            raise ValueError(f"Boolean {operation} returned a non-watertight or zero-volume mesh.")
+
+        return result_geom, "manifold"
+
+    def _build_union_trimesh(self, body_i, body_j):
+        """Builds a boolean-unioned trimesh, preferring Manifold when available."""
+        return self._build_boolean_trimesh(body_i, body_j, "union")
+
+    def _build_cutout_trimesh(self, body_i, body_j):
+        """Builds a boolean difference trimesh (Body I minus Body J), preferring Manifold when available."""
+        return self._build_boolean_trimesh(body_i, body_j, "difference")
+
+    def _build_intersection_trimesh(self, body_i, body_j):
+        """Builds a boolean intersection trimesh of Body I and Body J, preferring Manifold when available."""
+        return self._build_boolean_trimesh(body_i, body_j, "intersection")
 
     def _create_body_from_trimesh(self, geom, body_name, color="lightblue", density=DEFAULT_DENSITY, reset_camera=True, external_mass_properties=None):
         """Wraps a trimesh solid into the standard body, CoG RF, and gravity pipeline.
@@ -3238,61 +3657,79 @@ class PhysicsEngineMain(QMainWindow):
 
         return new_body
 
-    def unite_bodies_from_ui(self):
-        """Builds a new body from the boolean union of two existing rigid bodies."""
+    def _run_boolean_operation_from_ui(self, operation, dialog_title, name_prefix):
+        """Validates Body I / Body J selection and creates a new rigid body from the requested boolean operation."""
         body_i_name = self.ui.Edit_Body_I_Boolean.text().strip()
         body_j_name = self.ui.Edit_Body_J_Boolean.text().strip()
 
         if not body_i_name or not body_j_name:
-            QMessageBox.warning(self, "Boolean Union", "Please select Body I and Body J first.")
+            QMessageBox.warning(self, dialog_title, "Please select Body I and Body J first.")
             return
 
         if body_i_name == body_j_name:
-            QMessageBox.warning(self, "Boolean Union", "Please select two different bodies.")
+            QMessageBox.warning(self, dialog_title, "Please select two different bodies.")
             return
 
         body_i = self.physics_bodies.get(body_i_name)
         body_j = self.physics_bodies.get(body_j_name)
         if body_i is None or body_j is None:
-            QMessageBox.warning(self, "Boolean Union", "One or both selected bodies do not exist.")
+            QMessageBox.warning(self, dialog_title, "One or both selected bodies do not exist.")
             return
 
         if body_i.is_ground or body_j.is_ground:
-            QMessageBox.warning(self, "Boolean Union", "Ground cannot be used in boolean union.")
+            QMessageBox.warning(self, dialog_title, f"Ground cannot be used in {dialog_title.lower()}.")
             return
 
-        if abs(body_i.density - body_j.density) > 1e-9:
+        if getattr(body_i, 'is_plane', False) or getattr(body_j, 'is_plane', False):
+            QMessageBox.warning(self, dialog_title, f"Infinite Plane objects cannot be used in {dialog_title.lower()}.")
+            return
+
+        if operation in ("union", "intersection") and abs(body_i.density - body_j.density) > 1e-9:
             print(
                 f"Warning: Bodies '{body_i.name}' and '{body_j.name}' have different densities. "
-                f"Using the density of '{body_i.name}' for the united body."
+                f"Using the density of '{body_i.name}' for the new body."
             )
 
         try:
-            union_geom, engine_name = self._build_union_trimesh(body_i, body_j)
-            if union_geom is None:
-                QMessageBox.information(
-                    self,
-                    "Boolean Union",
-                    "Selected bodies do not intersect. No united body was created.",
-                )
+            result_geom, status = self._build_boolean_trimesh(body_i, body_j, operation)
+            if result_geom is None:
+                if status == "empty_difference":
+                    msg = f"'{body_j.name}' completely encloses '{body_i.name}'. No cut-out body was created."
+                else:
+                    msg = "Selected bodies do not intersect. No new body was created."
+                QMessageBox.information(self, dialog_title, msg)
                 return
 
-            new_name = self._generate_unique_body_name("Union")
+            new_name = self._generate_unique_body_name(name_prefix)
             new_body = self._create_body_from_trimesh(
-                union_geom,
+                result_geom,
                 new_name,
                 color="lightblue",
                 density=body_i.density,
                 reset_camera=True,
             )
-            print(f"Successfully united '{body_i.name}' and '{body_j.name}' into '{new_body.name}' using {engine_name}.")
+            print(
+                f"Boolean {operation}: created '{new_body.name}' from '{body_i.name}' and '{body_j.name}' using {status}."
+            )
 
         except Exception as exc:
             QMessageBox.warning(
                 self,
-                "Boolean Union",
-                f"Failed to unite the selected bodies:\n{exc}",
+                dialog_title,
+                f"Failed to complete {dialog_title.lower()}:\n{exc}",
             )
+
+    def unite_bodies_from_ui(self):
+        """Builds a new body from the boolean union of Body I and Body J."""
+        self._run_boolean_operation_from_ui("union", "Boolean Union", "Union")
+
+    def cut_out_bodies_from_ui(self):
+        """Builds a new body by cutting Body J out of Body I."""
+        self._run_boolean_operation_from_ui("difference", "Boolean Cut Out", "CutOut")
+
+    def intersect_bodies_from_ui(self):
+        """Builds a new body from the boolean intersection of Body I and Body J."""
+        self._run_boolean_operation_from_ui("intersection", "Boolean Intersection", "Intersection")
         
     def prepare_new_gear(self, gear_idx):
         """ Prepares the UI for defining a brand new gear of the selected type. """ 
@@ -3326,8 +3763,23 @@ class PhysicsEngineMain(QMainWindow):
         
         self.ui.dckProperties.show()
         self.ui.stckProperties.setCurrentIndex(10)
-        # We can add other actions here later!      
-    
+
+    def has_kinematic_constraints(self, body_name):
+        """
+        Checks if a body is locked by any kinematic constraint (Joints or Gear Couplers).
+        Compliant Springs, Bushings, and Forces are intentionally excluded so parametric
+        primitives carrying compliant/active loads can still be resized.
+        """
+        for j in getattr(self, 'joints_list', []):
+            if j.body_i.name == body_name or j.body_j.name == body_name:
+                return True
+        for g in getattr(self, 'gear_pairs_list', []):
+            if (g.body_1.name == body_name
+                    or g.body_2.name == body_name
+                    or getattr(g, 'carrier', None) is not None and g.carrier.name == body_name):
+                return True
+        return False
+
     def prepare_new_primitive(self, prim_idx):
         """ Prepares the UI for defining a brand new primitive of the selected type. """ 
         self.clear_selection()
@@ -3335,101 +3787,206 @@ class PhysicsEngineMain(QMainWindow):
         # clear_selection() zeroes EditDensity; restore the default steel density for new primitives.
         self.ui.EditDensity.setText(str(int(DEFAULT_DENSITY)))
         
+        if hasattr(self.ui, 'Edit_PrimitiveName'):
+            self.ui.Edit_PrimitiveName.setText("")
         self.ui.Edit_RFPrimitive.setText("")
         self.ui.Edit_RFPrimTarget.setText("")
         self.ui.cmbRF_PrimXYZ.setCurrentIndex(2) # Default to Z
+        self.ui.cmbRF_PrimXYZ.setEnabled(True)
+        self.ui.cmbPrimitiveType.setEnabled(True)
+        if hasattr(self.ui, 'btnCreatePrimitive'):
+            self.ui.btnCreatePrimitive.setEnabled(True)
+        if hasattr(self.ui, 'btnUpdatePrimitive'):
+            self.ui.btnUpdatePrimitive.setEnabled(False)
+        if hasattr(self.ui, 'chkPrimitiveOption'):
+            self.ui.chkPrimitiveOption.blockSignals(True)
+            self.ui.chkPrimitiveOption.setChecked(False)
+            self.ui.chkPrimitiveOption.blockSignals(False)
         
         # Safely set the combo box to the requested primitive type
         self.ui.cmbPrimitiveType.blockSignals(True)
         self.ui.cmbPrimitiveType.setCurrentIndex(prim_idx) 
         self.ui.cmbPrimitiveType.blockSignals(False)
         
-        # Force the UI to update the dynamic dimension labels!
+        # Force the UI to update the dynamic dimension labels and defaults!
         self.on_primitive_type_changed(prim_idx)
         
         # Display the Dock and switch to Primitives Page (Index 11)
         self.ui.dckProperties.show()
         self.ui.stckProperties.setCurrentIndex(11)
-    
-    def on_primitive_type_changed(self, index):
-        """ Dynamically updates the dimension labels and visibility based on the selected primitive type. """
+
+    def _update_primitive_form_layout(self, edit_mode=False):
+        """Updates dimension labels, visibility, and chkPrimitiveOption without overwriting spinbox values."""
         prim_type = self.ui.cmbPrimitiveType.currentText()
-        
-        # 1. Default state: Show all 3 dimensions
+        option_checked = (
+            self.ui.chkPrimitiveOption.isChecked()
+            if hasattr(self.ui, 'chkPrimitiveOption')
+            else False
+        )
+
+        self.ui.lblPrimDim1.setVisible(True)
+        self.ui.dsbPrimDim1.setVisible(True)
         self.ui.lblPrimDim2.setVisible(True)
         self.ui.dsbPrimDim2.setVisible(True)
         self.ui.lblPrimDim3.setVisible(True)
         self.ui.dsbPrimDim3.setVisible(True)
-        self.ui.Edit_RFPrimTarget.setVisible(False)  # Hide the target RF by default 
+        self.ui.Edit_RFPrimTarget.setVisible(False)
         self.ui.lblPrimRFTarget.setVisible(False)
-        
-        # 2. Update text and hide unused parameters
+        if hasattr(self.ui, 'chkPrimitiveOption'):
+            self.ui.chkPrimitiveOption.setVisible(False)
+
         if "Box" in prim_type:
             self.ui.lblPrimDim1.setText("Length (X), mm")
             self.ui.lblPrimDim2.setText("Width (Y), mm")
             self.ui.lblPrimDim3.setText("Height (Z), mm")
-            # Default Box dimensions
-            self.ui.dsbPrimDim1.setValue(50.0)
-            self.ui.dsbPrimDim2.setValue(50.0)
-            self.ui.dsbPrimDim3.setValue(50.0)
-            
+
         elif "Cylinder" in prim_type or "Tube" in prim_type:
-            self.ui.lblPrimDim1.setText("Outer Radius, mm")
-            self.ui.lblPrimDim2.setText("Inner Radius, mm")
+            if hasattr(self.ui, 'chkPrimitiveOption'):
+                self.ui.chkPrimitiveOption.setText("Solid Cylinder (no inner hole)")
+                self.ui.chkPrimitiveOption.setVisible(True)
+            if option_checked:
+                self.ui.lblPrimDim1.setText("Radius, mm")
+                self.ui.lblPrimDim2.setVisible(False)
+                self.ui.dsbPrimDim2.setVisible(False)
+            else:
+                self.ui.lblPrimDim1.setText("Outer Radius, mm")
+                self.ui.lblPrimDim2.setText("Inner Radius, mm")
             self.ui.lblPrimDim3.setText("Height, mm")
-            # Default Cylinder dimensions
-            self.ui.dsbPrimDim1.setValue(25.0)
-            self.ui.dsbPrimDim2.setValue(15.0)
-            self.ui.dsbPrimDim3.setValue(50.0)
-            
+
         elif "Sphere" in prim_type:
             self.ui.lblPrimDim1.setText("Radius, mm")
-            # Default Sphere dimensions
-            self.ui.dsbPrimDim1.setValue(25.0)
-            # Hide Dimensions 2 and 3
             self.ui.lblPrimDim2.setVisible(False)
             self.ui.dsbPrimDim2.setVisible(False)
             self.ui.lblPrimDim3.setVisible(False)
             self.ui.dsbPrimDim3.setVisible(False)
-            
+
         elif "Prism" in prim_type:
             self.ui.lblPrimDim1.setText("Number of Sides (n)")
             self.ui.lblPrimDim2.setText("Circum-Radius, mm")
             self.ui.lblPrimDim3.setText("Height, mm")
-            # Default Prism dimensions
-            self.ui.dsbPrimDim1.setValue(6)
-            self.ui.dsbPrimDim2.setValue(25.0)
-            self.ui.dsbPrimDim3.setValue(50.0)
 
         elif "Torus" in prim_type:
+            if hasattr(self.ui, 'chkPrimitiveOption'):
+                self.ui.chkPrimitiveOption.setText("Closed Torus (no inner hole)")
+                self.ui.chkPrimitiveOption.setVisible(True)
             self.ui.lblPrimDim1.setText("Major Radius, mm")
             self.ui.lblPrimDim2.setText("Minor Radius, mm")
-            # Default Torus dimensions
-            self.ui.dsbPrimDim1.setValue(25.0)
-            self.ui.dsbPrimDim2.setValue(10.0)
-            # Hide Dimension 3
             self.ui.lblPrimDim3.setVisible(False)
             self.ui.dsbPrimDim3.setVisible(False)
-            
+
         elif "Cone" in prim_type:
             self.ui.lblPrimDim1.setText("Bottom Radius, mm")
             self.ui.lblPrimDim2.setText("Top Radius, mm")
             self.ui.lblPrimDim3.setText("Height, mm")
-            # Default Cone dimensions
-            self.ui.dsbPrimDim1.setValue(25.0)
-            self.ui.dsbPrimDim2.setValue(15.0)
-            self.ui.dsbPrimDim3.setValue(50.0)
 
         elif "Link" in prim_type:
             self.ui.lblPrimDim1.setText("Cylinder Radius, mm")
             self.ui.lblPrimDim2.setText("Sphere Radius, mm")
             self.ui.lblPrimDim3.setText("Length, mm")
-            # Default Link dimensions
+            if not edit_mode:
+                self.ui.Edit_RFPrimTarget.setVisible(True)
+                self.ui.lblPrimRFTarget.setVisible(True)
+
+        elif "Plane" in prim_type:
+            self.ui.lblPrimDim1.setText("Length (X), mm")
+            self.ui.lblPrimDim2.setText("Width (Y), mm")
+            self.ui.lblPrimDim3.setVisible(False)
+            self.ui.dsbPrimDim3.setVisible(False)
+
+    def on_primitive_option_toggled(self, checked):
+        """Updates labels and field visibility when toggling Tube<->Cylinder or Torus<->Closed Torus."""
+        edit_mode = bool(hasattr(self.ui, 'Edit_PrimitiveName') and self.ui.Edit_PrimitiveName.text().strip())
+        self._update_primitive_form_layout(edit_mode=edit_mode)
+    
+    def on_primitive_type_changed(self, index):
+        """ Dynamically updates the dimension labels, visibility, and default values for the selected primitive type. """
+        prim_type = self.ui.cmbPrimitiveType.currentText()
+        if hasattr(self.ui, 'chkPrimitiveOption'):
+            self.ui.chkPrimitiveOption.blockSignals(True)
+            self.ui.chkPrimitiveOption.setChecked(False)
+            self.ui.chkPrimitiveOption.blockSignals(False)
+
+        if "Box" in prim_type:
+            self.ui.dsbPrimDim1.setValue(50.0)
+            self.ui.dsbPrimDim2.setValue(50.0)
+            self.ui.dsbPrimDim3.setValue(50.0)
+        elif "Cylinder" in prim_type or "Tube" in prim_type:
+            self.ui.dsbPrimDim1.setValue(25.0)
+            self.ui.dsbPrimDim2.setValue(15.0)
+            self.ui.dsbPrimDim3.setValue(50.0)
+        elif "Sphere" in prim_type:
+            self.ui.dsbPrimDim1.setValue(25.0)
+        elif "Prism" in prim_type:
+            self.ui.dsbPrimDim1.setValue(6)
+            self.ui.dsbPrimDim2.setValue(25.0)
+            self.ui.dsbPrimDim3.setValue(50.0)
+        elif "Torus" in prim_type:
+            self.ui.dsbPrimDim1.setValue(25.0)
+            self.ui.dsbPrimDim2.setValue(10.0)
+        elif "Cone" in prim_type:
+            self.ui.dsbPrimDim1.setValue(25.0)
+            self.ui.dsbPrimDim2.setValue(15.0)
+            self.ui.dsbPrimDim3.setValue(50.0)
+        elif "Link" in prim_type:
             self.ui.dsbPrimDim1.setValue(2.0)
             self.ui.dsbPrimDim2.setValue(5.0)
             self.ui.dsbPrimDim3.setValue(50.0)
-            self.ui.Edit_RFPrimTarget.setVisible(True)  # Unhide the target RF for Link
-            self.ui.lblPrimRFTarget.setVisible(True)
+        elif "Plane" in prim_type:
+            self.ui.dsbPrimDim1.setValue(200.0)
+            self.ui.dsbPrimDim2.setValue(200.0)
+
+        self._update_primitive_form_layout(edit_mode=False)
+
+    def open_edit_primitive_panel(self):
+        """Opens pagePrimitives populated with the active Primitive body's parameters for in-session editing."""
+        target_name = self.ui.EditName.text().strip() or self.selected_body
+        if not target_name:
+            return
+
+        body = self.physics_bodies.get(target_name)
+        spec = getattr(body, 'primitive_spec', None) if body is not None else None
+        if body is None or body.is_ground or spec is None:
+            return
+
+        if self.has_kinematic_constraints(body.name):
+            msg = f"Cannot modify Primitive '{body.name}' because it is locked by an existing kinematic constraint."
+            print(f"Protection: {msg}")
+            QMessageBox.warning(self, "Protection", msg)
+            return
+
+        if hasattr(self.ui, 'Edit_PrimitiveName'):
+            self.ui.Edit_PrimitiveName.setText(body.name)
+        self.ui.Edit_RFPrimitive.setText(spec.anchor_rf_name)
+        self.ui.Edit_RFPrimTarget.setText(spec.target_rf_name)
+
+        self.ui.cmbRF_PrimXYZ.blockSignals(True)
+        self.ui.cmbRF_PrimXYZ.setCurrentIndex(spec.axis_idx)
+        self.ui.cmbRF_PrimXYZ.setEnabled(False)
+        self.ui.cmbRF_PrimXYZ.blockSignals(False)
+
+        self.ui.cmbPrimitiveType.blockSignals(True)
+        self.ui.cmbPrimitiveType.setCurrentIndex(spec.ui_combo_index())
+        self.ui.cmbPrimitiveType.setEnabled(False)
+        self.ui.cmbPrimitiveType.blockSignals(False)
+
+        if hasattr(self.ui, 'chkPrimitiveOption'):
+            self.ui.chkPrimitiveOption.blockSignals(True)
+            self.ui.chkPrimitiveOption.setChecked(spec.is_option_checked())
+            self.ui.chkPrimitiveOption.blockSignals(False)
+
+        self._update_primitive_form_layout(edit_mode=True)
+        d1, d2, d3 = spec.ui_dimensions()
+        self.ui.dsbPrimDim1.setValue(d1)
+        self.ui.dsbPrimDim2.setValue(d2)
+        self.ui.dsbPrimDim3.setValue(d3)
+
+        if hasattr(self.ui, 'btnCreatePrimitive'):
+            self.ui.btnCreatePrimitive.setEnabled(False)
+        if hasattr(self.ui, 'btnUpdatePrimitive'):
+            self.ui.btnUpdatePrimitive.setEnabled(True)
+
+        self.ui.dckProperties.show()
+        self.ui.stckProperties.setCurrentIndex(11)
                            
     def update_speed_label(self, value):
         """ Updates the textbox dynamically as the user drags the speed slider. """
@@ -4052,6 +4609,15 @@ class PhysicsEngineMain(QMainWindow):
         if not b_i or not b_j or not rf_a:
             return
 
+        if (getattr(b_i, 'is_locked_in_space', b_i.is_ground)
+                and getattr(b_j, 'is_locked_in_space', b_j.is_ground)):
+            QMessageBox.warning(
+                self,
+                "Protection",
+                "Both selected bodies are already rigidly fixed to Ground.",
+            )
+            return
+
         # --- 3. Determine Joint Type from UI ComboBox ---
         type_idx = self.ui.cmbJointType.currentIndex()
         if type_idx == 0:   j_type, type_str = JointType.FIXED, "Fixed"
@@ -4401,9 +4967,9 @@ class PhysicsEngineMain(QMainWindow):
 
         body = self.physics_bodies[self.selected_body]
         
-        # --- Ground Protection ---
-        if body.is_ground:
-            print("Protection: Cannot change the density of the Ground.")
+        # --- Ground / Static Plane Protection ---
+        if body.is_ground or getattr(body, 'is_static', False):
+            print(f"Protection: Cannot change the density of '{body.name}' (fixed to Ground).")
             return
         
         try:
@@ -4416,7 +4982,7 @@ class PhysicsEngineMain(QMainWindow):
         if self.ui.chkApplyAllDensity.isChecked():
             updated_count = 0
             for b in self.physics_bodies.values():
-                if not b.is_ground:
+                if not b.is_ground and not getattr(b, 'is_static', False):
                     b.update_density(new_density)
                     updated_count += 1
             print(f"Density updated to {new_density} kg/m³ for all {updated_count} bodies.")
@@ -4501,6 +5067,8 @@ class PhysicsEngineMain(QMainWindow):
         
         # 6. Refresh UI displays
         self.ui.EditName.setText(new_name)
+        if hasattr(self.ui, 'Edit_PrimitiveName') and self.ui.Edit_PrimitiveName.text().strip() == old_name:
+            self.ui.Edit_PrimitiveName.setText(new_name)
         self.display_body_properties(body)
         
         print(f"Successfully renamed '{old_name}' to '{new_name}'.")
@@ -4512,9 +5080,9 @@ class PhysicsEngineMain(QMainWindow):
             return
 
         body = self.physics_bodies[self.selected_body]
-        if body.is_ground:
-            print("Protection: Cannot assign velocities to the Ground body.")
-            QMessageBox.warning(self, "Protection", "Cannot assign initial momentum or velocity to the mathematical Ground anchor.")
+        if body.is_ground or getattr(body, 'is_static', False):
+            print(f"Protection: Cannot assign velocities to '{body.name}' (fixed to Ground).")
+            QMessageBox.warning(self, "Protection", f"Cannot assign initial momentum or velocity to '{body.name}' because it is fixed to Ground with constant zero velocity.")
             return
 
         try:
@@ -6254,12 +6822,56 @@ class PhysicsEngineMain(QMainWindow):
     # ==========================================
     # --- CONTACT PAIRS ---
     # ==========================================
+    def _on_contact_geometry_radio_toggled(self, _checked=False):
+        """Enables mesh-simplification controls only when CAD Mesh collision mode is active."""
+        is_native = bool(
+            hasattr(self.ui, 'rbnNativeGeometry') and self.ui.rbnNativeGeometry.isChecked()
+        )
+        mesh_controls_enabled = not is_native
+        if hasattr(self.ui, 'cmbContactMesh'):
+            self.ui.cmbContactMesh.setEnabled(mesh_controls_enabled)
+        if hasattr(self.ui, 'chkSymmetricContact'):
+            self.ui.chkSymmetricContact.setEnabled(mesh_controls_enabled)
+        if hasattr(self.ui, 'chkCandidateReduction'):
+            self.ui.chkCandidateReduction.setEnabled(mesh_controls_enabled)
+
+    def _sync_contact_geometry_mode_ui(self, prefer_native=None):
+        """
+        Synchronizes rbnCAD_Mesh and rbnNativeGeometry for the bodies currently shown on pageContact.
+        When `prefer_native is None` (new contact body selection), Native Geometry is automatically
+        activated whenever both bodies belong to supported analytical Primitives.
+        """
+        if not (hasattr(self.ui, 'rbnCAD_Mesh') and hasattr(self.ui, 'rbnNativeGeometry')):
+            return
+
+        bodies = getattr(self, 'physics_bodies', {})
+        b_i = bodies.get(self.ui.Edit_BodyI_Contact.text().strip())
+        b_j = bodies.get(self.ui.Edit_BodyJ_Contact.text().strip())
+        can_native = bool(b_i and b_j and supports_native_contact(b_i, b_j))
+
+        if not can_native:
+            use_native = False
+        elif prefer_native is None:
+            use_native = True
+        else:
+            use_native = bool(prefer_native)
+
+        self.ui.rbnCAD_Mesh.blockSignals(True)
+        self.ui.rbnNativeGeometry.blockSignals(True)
+        self.ui.rbnNativeGeometry.setEnabled(can_native)
+        self.ui.rbnNativeGeometry.setChecked(use_native)
+        self.ui.rbnCAD_Mesh.setChecked(not use_native)
+        self.ui.rbnCAD_Mesh.blockSignals(False)
+        self.ui.rbnNativeGeometry.blockSignals(False)
+        self._on_contact_geometry_radio_toggled()
+
     def prepare_new_contact(self):
         """ Prepares the UI Page 8 for defining a brand new Contact pair. """
         self.clear_selection()
         self.ui.Edit_ContactName.setText("")
         self.ui.Edit_BodyI_Contact.setText("")
         self.ui.Edit_BodyJ_Contact.setText("")
+        self._sync_contact_geometry_mode_ui(prefer_native=False)
         
         # Default physical parameters for steel/hard plastic
         self.ui.Edit_ContactStiffness.setText("500.0")
@@ -6304,9 +6916,34 @@ class PhysicsEngineMain(QMainWindow):
 
         # --- Ground Protection ---
         if body_i.is_ground or body_j.is_ground:
-            QMessageBox.warning(self, "Protection", "The Ground has no physical CAD mesh for collision detection.\n\nTip: To create a solid floor, generate a Fixed 'Box' primitive and connect it to the Ground using a Fixed Joint.")
+            QMessageBox.warning(
+                self,
+                "Protection",
+                "The Ground has no physical CAD mesh for collision detection.\n\n"
+                "Tip: Create a 'Plane' or a Fixed 'Box' primitive for floor/wall collisions.",
+            )
             return
-                
+
+        i_plane = getattr(body_i, 'is_plane', False)
+        j_plane = getattr(body_j, 'is_plane', False)
+        if i_plane and j_plane:
+            QMessageBox.warning(self, "Protection", "Cannot create a contact pair between two stationary Planes.")
+            return
+        if i_plane or j_plane:
+            plane_body = body_i if i_plane else body_j
+            other_body = body_j if i_plane else body_i
+            n_plane = plane_body.principal_axes[:, 2]
+            signed_cog = float(np.dot(other_body.cog - plane_body.cog, n_plane))
+            if signed_cog < 0.0:
+                QMessageBox.warning(
+                    self,
+                    "Plane Half-Space Warning",
+                    f"Body '{other_body.name}' is located in the solid half-space of Plane '{plane_body.name}' "
+                    f"(opposite to its +Z outward normal).\n\n"
+                    f"Bodies colliding with a Plane must initially appear in the positive normal (empty) half-space.",
+                )
+                return
+
         # Prevent identical pairs
         for cp in self.contact_pairs:
             if (cp.body_i == body_i and cp.body_j == body_j) or (cp.body_i == body_j and cp.body_j == body_i):
@@ -6322,7 +6959,6 @@ class PhysicsEngineMain(QMainWindow):
             frict_on = self.ui.chkContactFriction.isChecked()
             mu_val = float(self.ui.dsbContactFrictionCoeff.value())
             slip_val = float(self.ui.dsbTolVelocity.value())
-            # --- Extract Fine Mesh State ---
             
             # --- Extract Mesh Simplification Mode ---
             m_mode = self.ui.cmbContactMesh.currentIndex() if hasattr(self.ui, 'cmbContactMesh') else 0
@@ -6344,6 +6980,12 @@ class PhysicsEngineMain(QMainWindow):
             counter += 1
             c_name = f"Contact_{counter}"
 
+        use_native = bool(
+            hasattr(self.ui, 'rbnNativeGeometry')
+            and self.ui.rbnNativeGeometry.isChecked()
+            and supports_native_contact(body_i, body_j)
+        )
+
         # Initialize passing the raw UI values; unit_collision handles the (1000**n) conversion natively!
         new_contact = ContactPair(
             name=c_name, 
@@ -6358,7 +7000,8 @@ class PhysicsEngineMain(QMainWindow):
             mesh_mode=m_mode,
             symmetric_contact_search=symmetric_search,
             contact_candidate_reduction_enabled=candidate_reduction,
-            d_max_ui=d_max_ui
+            d_max_ui=d_max_ui,
+            use_native_geometry=use_native,
         )
         
         self.contact_pairs.append(new_contact)
@@ -6368,7 +7011,8 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnAddContact.setEnabled(False)
         
         self.invalidate_results()
-        print(f"Added {new_contact.name} (K: {k_ui} N/mm^{n_exp}, C: {c_ui} N/(mm/s), Exp: {n_exp})")
+        geom_label = "Native Geometry" if use_native else "CAD Mesh"
+        print(f"Added {new_contact.name} [{geom_label}] (K: {k_ui} N/mm^{n_exp}, C: {c_ui} N/(mm/s), Exp: {n_exp})")
         self.plotter.render()
 
     def update_contact(self):
@@ -6411,8 +7055,12 @@ class PhysicsEngineMain(QMainWindow):
             contact.mu = mu_val
             contact.slip_tolerance = slip_val / 1000.0
             
-            # --- Update Fine Mesh Property ---
-            contact.mesh_mode=m_mode
+            # --- Update Geometry Mode ---
+            contact.use_native_geometry = bool(
+                hasattr(self.ui, 'rbnNativeGeometry')
+                and self.ui.rbnNativeGeometry.isChecked()
+                and supports_native_contact(contact.body_i, contact.body_j)
+            )
             
             # Optional: Enable flag
             contact.enabled = self.ui.chkEnabledContact.isChecked()
@@ -6420,7 +7068,8 @@ class PhysicsEngineMain(QMainWindow):
         except ValueError: return
         
         self.invalidate_results()
-        print(f"Updated {contact.name}")
+        geom_label = "Native Geometry" if contact.use_native_geometry else "CAD Mesh"
+        print(f"Updated {contact.name} [{geom_label}]")
 
     def delete_contact(self):
         """ Permanently deletes the selected Contact Pair. """
@@ -6445,6 +7094,7 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.Edit_ContactName.setText("")
         self.ui.Edit_BodyI_Contact.setText("")
         self.ui.Edit_BodyJ_Contact.setText("")
+        self._sync_contact_geometry_mode_ui(prefer_native=False)
         self.ui.btnAddContact.setEnabled(True)
         
         self.clear_selection()
@@ -7260,7 +7910,7 @@ class PhysicsEngineMain(QMainWindow):
                 self.invalidate_results()
     
     def create_primitive_from_ui(self):
-        """ Reads the UI, generates the requested 3D primitive, and injects it into the engine. """
+        """ Reads the UI, generates the requested parametric 3D primitive, and injects it into the engine. """
         target_rf_name = self.ui.Edit_RFPrimitive.text().strip()
         rf1 = next((rf for rf in self.rframes if rf.name == target_rf_name), None)
         
@@ -7269,6 +7919,11 @@ class PhysicsEngineMain(QMainWindow):
             return
 
         prim_type = self.ui.cmbPrimitiveType.currentText()
+        option_checked = (
+            self.ui.chkPrimitiveOption.isChecked()
+            if hasattr(self.ui, 'chkPrimitiveOption') and self.ui.chkPrimitiveOption.isVisible()
+            else False
+        )
         
         # Safely extract dimensions
         def get_dim(widget):
@@ -7285,16 +7940,17 @@ class PhysicsEngineMain(QMainWindow):
         # 1. Special "Dynamic Link" Logic
         # ==========================================
         is_dynamic_link = False
-        rf2 = None
-        target_rf2_name = getattr(self.ui, 'Edit_RFPrimTarget', None)
+        rf2_name_str = ""
+        target_rf2_widget = getattr(self.ui, 'Edit_RFPrimTarget', None)
         R_dynamic_align = np.eye(3)
         
-        if target_rf2_name and target_rf2_name.text().strip() and "Link" in prim_type:
-            rf2 = next((rf for rf in self.rframes if rf.name == target_rf2_name.text().strip()), None)
-            if rf2:
+        if target_rf2_widget and target_rf2_widget.text().strip() and "Link" in prim_type:
+            rf2_cand = next((rf for rf in self.rframes if rf.name == target_rf2_widget.text().strip()), None)
+            if rf2_cand:
                 is_dynamic_link = True
+                rf2_name_str = rf2_cand.name
                 p1 = rf1.position.copy()
-                p2 = rf2.position.copy()
+                p2 = rf2_cand.position.copy()
                 
                 # --- THE FIX 1: Convert Distance from Meters to Millimeters! ---
                 from unit_rigidbody import MMtoM
@@ -7318,41 +7974,31 @@ class PhysicsEngineMain(QMainWindow):
                         R_dynamic_align = tf.rotation_matrix(np.pi, [1, 0, 0])[:3, :3]
                 
         # ==========================================
-        # 2. Call the Math Generator
+        # 2. Build Parametric Spec & Mesh
         # ==========================================
-        from unit_primitives import PrimitiveGenerator
-        mesh_3d = None
-        base_name = "Prim"
-        
-        if "Box" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_box(d1, d2, d3)
-            base_name = "Box"
-        elif "Cylinder" in prim_type or "Tube" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_tube(d1, d2, d3) 
-            base_name = "Tube"
-        elif "Sphere" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_sphere(d1)
-            base_name = "Sphere"
-        elif "Prism" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_prism(d1, d2, d3) 
-            base_name = "Prism"
-        elif "Torus" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_torus(d1, d2)
-            base_name = "Torus"
-        elif "Cone" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_truncated_cone(d1, d2, d3)
-            base_name = "Cone"
-        elif "Link" in prim_type:
-            mesh_3d = PrimitiveGenerator.generate_link(d1, d2, d3)
-            base_name = "Link"
-        else:
+        from unit_primitives import PrimitiveSpec
+        try:
+            spec = PrimitiveSpec.from_ui(
+                prim_type_text=prim_type,
+                d1=d1,
+                d2=d2,
+                d3=d3,
+                option_checked=option_checked,
+                anchor_rf_name=rf1.name,
+                target_rf_name=rf2_name_str,
+                axis_idx=axis_idx,
+            )
+        except ValueError as exc:
+            print(f"Primitive creation aborted: {exc}")
             return
+
+        mesh_3d = spec.generate_mesh()
+        base_name = spec.base_body_name()
 
         # ==========================================
         # 3. Integrate into the MBD Engine
         # ==========================================
         import pyvista as pv
-        from unit_forces import Force, ForceType, ForceFrame
         from PySide6.QtWidgets import QTreeWidgetItem
         
         # Convert Trimesh to PyVista PolyData
@@ -7366,11 +8012,27 @@ class PhysicsEngineMain(QMainWindow):
             counter += 1
             new_name = f"{base_name}_{counter}"
 
-        new_actor = self.plotter.add_mesh(pv_mesh, color="lightblue", show_edges=self.edges_visible, pickable=True, smooth_shading=True)
+        default_color = "slategray" if spec.is_plane else "lightblue"
+        new_actor = self.plotter.add_mesh(pv_mesh, color=default_color, show_edges=self.edges_visible, pickable=True, smooth_shading=True)
         new_tree_item = QTreeWidgetItem(self.node_bodies, [new_name])
+
+        try:
+            density = parse_ui_float(self.ui.EditDensity.text())
+            if density <= 0.0:
+                density = DEFAULT_DENSITY
+        except Exception:
+            density = DEFAULT_DENSITY
         
-        # Create the Body. This inherently calculates mass and principal axes!
-        new_body = RigidBody(new_name, mesh_3d, pv_mesh, new_actor, new_tree_item)
+        # Create the Body with its parametric spec (calculates analytical mass & local CoG offset)
+        new_body = RigidBody(
+            new_name,
+            mesh_3d,
+            pv_mesh,
+            new_actor,
+            new_tree_item,
+            density=density,
+            primitive_spec=spec,
+        )
         new_body.center_and_align_mesh()
 
         # ==========================================
@@ -7382,11 +8044,10 @@ class PhysicsEngineMain(QMainWindow):
             warnings.simplefilter("ignore")
             
             if is_dynamic_link:
-                new_body.cog = (p1 + p2) / 2.0 
-                # Apply the dynamically calculated target vector matrix!
+                geom_origin_glob = (p1 + p2) / 2.0 
                 new_body.principal_axes = R_dynamic_align 
             else:
-                new_body.cog = rf1.position.copy()
+                geom_origin_glob = rf1.position.copy()
                 
                 # Assign Static Matrix mappings (Local Z to Target X, Y, or Z)
                 if axis_idx == 0:
@@ -7398,24 +8059,23 @@ class PhysicsEngineMain(QMainWindow):
                     
                 new_body.principal_axes = rf1.transform_matrix.copy() @ alignment_R
 
+            local_cog_offset = np.asarray(spec.local_cog_offset_m, dtype=float)
+            new_body.cog = geom_origin_glob + new_body.principal_axes @ local_cog_offset
+
             # --- THE FIX: Extract in Degrees, and map to [Yaw_Z, Pitch_Y, Roll_X]! ---
             euler_xyz = Rotation.from_matrix(new_body.principal_axes).as_euler('xyz', degrees=True)
             new_body.pos_angles = np.array([euler_xyz[2], euler_xyz[1], euler_xyz[0]])
                         
-        # Calculate Mass Properties
-        new_body.base_color = "lightblue"
-        try:
-            density = parse_ui_float(self.ui.EditDensity.text())
-        except:
-            density = DEFAULT_DENSITY
-        new_body.update_density(density)
+        new_body.base_color = default_color
+        if not new_body.is_static:
+            new_body.sync_inertia_to_orientation()
         new_body.update_graphics_matrix(new_body.cog, new_body.principal_axes)
 
         self.physics_bodies[new_name] = new_body
         self.body_counter += 1
 
         # ==========================================
-        # 5. Auto-generate CoG RF and Gravity
+        # 5. Auto-generate CoG RF and Gravity (skip Gravity for static Plane)
         # ==========================================
         rf_name = f"RF_CoG_{new_name}"
         cog_rf = RFrame(
@@ -7430,7 +8090,9 @@ class PhysicsEngineMain(QMainWindow):
 
         self.plotter.reset_camera()
         
-        # Focus UI
+        # Focus UI while keeping Edit_PrimitiveName empty in creation mode
+        if hasattr(self.ui, 'Edit_PrimitiveName'):
+            self.ui.Edit_PrimitiveName.setText("")
         self.ui.treeHierarchy.blockSignals(True)
         self.ui.treeHierarchy.setCurrentItem(new_tree_item)
         self.ui.treeHierarchy.blockSignals(False)
@@ -7439,7 +8101,122 @@ class PhysicsEngineMain(QMainWindow):
         if hasattr(self, 'invalidate_results'):
             self.invalidate_results()
             
-        print(f"Successfully generated primitive: '{new_name}'.")
+        print(f"Successfully generated primitive: '{new_name}' ({spec.summary_text()}).")
+
+    def update_primitive_from_ui(self):
+        """Updates the dimensions of the active parametric Primitive and recalculates its mass/inertia."""
+        if not hasattr(self.ui, 'Edit_PrimitiveName'):
+            return
+        prim_name = self.ui.Edit_PrimitiveName.text().strip()
+        if not prim_name:
+            print("No active Primitive is open for editing.")
+            return
+
+        body = self.physics_bodies.get(prim_name)
+        old_spec = getattr(body, 'primitive_spec', None) if body is not None else None
+        if body is None or body.is_ground or old_spec is None:
+            print(f"Body '{prim_name}' is not a modifiable Primitive.")
+            return
+
+        if self.has_kinematic_constraints(body.name):
+            msg = f"Cannot modify Primitive '{body.name}' because it is locked by an existing kinematic constraint."
+            print(f"Protection: {msg}")
+            QMessageBox.warning(self, "Protection", msg)
+            return
+
+        def get_dim(widget):
+            if hasattr(widget, 'value'):
+                return widget.value()
+            return parse_ui_float(widget.text())
+
+        d1 = get_dim(self.ui.dsbPrimDim1)
+        d2 = get_dim(self.ui.dsbPrimDim2)
+        d3 = get_dim(self.ui.dsbPrimDim3)
+        option_checked = (
+            self.ui.chkPrimitiveOption.isChecked()
+            if hasattr(self.ui, 'chkPrimitiveOption') and self.ui.chkPrimitiveOption.isVisible()
+            else False
+        )
+
+        from unit_primitives import PrimitiveSpec
+        new_spec = PrimitiveSpec.from_ui(
+            prim_type_text=self.ui.cmbPrimitiveType.currentText(),
+            d1=d1,
+            d2=d2,
+            d3=d3,
+            option_checked=option_checked,
+            anchor_rf_name=old_spec.anchor_rf_name,
+            target_rf_name=old_spec.target_rf_name,
+            axis_idx=old_spec.axis_idx,
+        )
+
+        if hasattr(self, 'invalidate_results'):
+            self.invalidate_results()
+
+        delta_local_cog = body.rebuild_from_primitive(new_spec)
+
+        # Sync spinboxes with any failsafe clamping applied by PrimitiveSpec
+        nd1, nd2, nd3 = new_spec.ui_dimensions()
+        self.ui.dsbPrimDim1.setValue(nd1)
+        self.ui.dsbPrimDim2.setValue(nd2)
+        self.ui.dsbPrimDim3.setValue(nd3)
+
+        # Keep CoG RFrame and any attached custom RFrames / Forces / Springs / Bushings synced
+        shift_norm = float(np.linalg.norm(delta_local_cog))
+        current_scale = self.rframes[0].base_scale if self.rframes else 10.0
+
+        for rf in self.rframes:
+            if getattr(rf, 'parent_body', None) is body:
+                if not rf.is_cog and shift_norm > 1e-15:
+                    rf.local_position = rf.local_position - delta_local_cog
+                rf.sync_global_from_parent()
+                rf.update_transform()
+
+        for force in self.forces_list:
+            if getattr(force, 'parent_body', None) is body:
+                if not getattr(force, 'is_gravity', False) and shift_norm > 1e-15:
+                    force.local_position = force.local_position - delta_local_cog
+                force.update_transform(current_scale)
+
+        for spring in getattr(self, 'springs_list', []):
+            touched = False
+            if spring.body_i is body:
+                if shift_norm > 1e-15 and hasattr(spring, 'local_pos_i'):
+                    spring.local_pos_i = spring.local_pos_i - delta_local_cog
+                touched = True
+            if spring.body_j is body:
+                if shift_norm > 1e-15 and hasattr(spring, 'local_pos_j'):
+                    spring.local_pos_j = spring.local_pos_j - delta_local_cog
+                touched = True
+            if touched:
+                spring.update_transform(current_scale)
+
+        for bushing in getattr(self, 'bushings_list', []):
+            touched = False
+            if bushing.body_i is body:
+                if shift_norm > 1e-15 and hasattr(bushing, 'local_pos_i'):
+                    bushing.local_pos_i = bushing.local_pos_i - delta_local_cog
+                touched = True
+            if bushing.body_j is body:
+                if shift_norm > 1e-15 and hasattr(bushing, 'local_pos_j'):
+                    bushing.local_pos_j = bushing.local_pos_j - delta_local_cog
+                touched = True
+            if touched:
+                bushing.update_transform(current_scale)
+
+        for cp in getattr(self, 'contact_pairs', []):
+            if (cp.body_i is body or cp.body_j is body) and getattr(cp, 'use_native_geometry', False):
+                if not supports_native_contact(cp.body_i, cp.body_j):
+                    cp.use_native_geometry = False
+                    print(
+                        f"Note: Contact '{cp.name}' switched to CAD Mesh mode after '{body.name}' changed to '{new_spec.kind}'."
+                    )
+
+        if self.ui.EditName.text().strip() == body.name:
+            self.display_body_properties(body)
+
+        self.plotter.render()
+        print(f"Updated Primitive '{body.name}': {new_spec.summary_text()}.")
     
     # ==========================================
     # --- KINEMATIC MOTIONS LOGIC ---

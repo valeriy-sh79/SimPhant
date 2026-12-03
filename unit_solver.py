@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.11.1
+#  Version: 2026.12.0
 #  Module: unit_solver.py
 #  Description:
 #      The core Multibody Dynamics (MBD) engine that formulates the Augmented DAE matrices, 
@@ -37,7 +37,13 @@ from integrators import CustomRK4, SciPyIntegrator
 from scipy.spatial.transform import Rotation
 from unit_forces import ForceType
 from unit_joints import JointType, GearType
-from unit_collision import RegionContactGeometry, empty_contact_manifold, ContactResolutionError
+from unit_collision import (
+    RegionContactGeometry,
+    empty_contact_manifold,
+    ContactResolutionError,
+    supports_native_contact,
+    evaluate_analytical_contact,
+)
 
 # By default, SciPy formats quaternions as [x, y, z, w] (scalar last).
 # We will strictly follow this convention to avoid mathematical bugs.
@@ -73,8 +79,11 @@ class MBSolver:
         # (e.g. a stiff contact impact on a gear-coupled body) decays instead of persisting.
         self.gear_baumgarte_enabled = False # Deactivated by default since increases twice the simulation time
         
-        # 1. Filter out the ground AND disabled bodies. 
-        self.moving_bodies = [b for b in physics_bodies.values() if not b.is_ground and b.enabled]
+        # 1. Filter out the ground, static planes, AND disabled bodies. 
+        self.moving_bodies = [
+            b for b in physics_bodies.values()
+            if not b.is_ground and not getattr(b, 'is_static', False) and b.enabled
+        ]
         self.num_bodies = len(self.moving_bodies)
         
         # 2. Map bodies to their indices for fast matrix assembly
@@ -92,7 +101,11 @@ class MBSolver:
         # 5. Pre-Count Constraints to size the Jacobian Matrix & Reaction Forces
         self.num_equations = 0
         for joint in self.joints_list:
-            if not joint.enabled: continue
+            if not joint.enabled or not joint.body_i.enabled or not joint.body_j.enabled:
+                continue
+            if (getattr(joint.body_i, 'is_locked_in_space', joint.body_i.is_ground)
+                    and getattr(joint.body_j, 'is_locked_in_space', joint.body_j.is_ground)):
+                continue
             
             if joint.joint_type == JointType.SPHERICAL: 
                 self.num_equations += 3
@@ -121,6 +134,8 @@ class MBSolver:
             'active_contact_pairs_peak': 0,
             'contact_points_total': 0,
             'region_intersections': 0,
+            'analytical_queries': 0,
+            'analytical_time': 0.0,
             'boolean_time': 0.0,
             'region_processing_time': 0.0,
             'ray_query_time': 0.0,
@@ -152,6 +167,7 @@ class MBSolver:
             f"  Active contact pairs processed (total / peak per RHS): "
             f"{profile['active_contact_pairs_total']} / {profile['active_contact_pairs_peak']}\n"
             f"  Region intersection queries: {profile['region_intersections']}\n"
+            f"  Analytical primitive queries: {profile['analytical_queries']} ({profile['analytical_time']:.3f} s)\n"
             f"  Total contact regions processed: {profile['contact_points_total']}\n"
             f"{self._format_contact_stages(profile)}\n"
             f"  Post-processing time: {post_processing_time:.3f} s"
@@ -162,7 +178,8 @@ class MBSolver:
             rejected_label = str(rejected) if rejected is not None else 'unavailable for this SciPy method'
             summary += (
                 f"\n  Accepted steps: {steps['accepted_steps']}; error-test rejections: {rejected_label}"
-                f"; geometry retries: {steps['geometry_retries']}\n"
+                f"; geometry retries: {steps['geometry_retries']}"
+                f"; tunnel-guard retries: {steps.get('tunnel_guard_retries', 0)}\n"
                 f"  Accepted step min/max: {steps['min_accepted_step']} / {steps['max_accepted_step']:.9g} s\n"
                 f"  RHS initialization/step/dense-output/rollback: {steps['initialization_rhs_calls']} / "
                 f"{steps['step_rhs_calls']} / {steps['dense_output_rhs_calls']} / {steps['rollback_rhs_calls']}\n"
@@ -307,7 +324,22 @@ class MBSolver:
 
         mesh_attr = f'collision_mesh_mode_{mode}'
 
-        if mode == 3:
+        if getattr(body, 'is_plane', False):
+            from unit_primitives import PrimitiveGenerator
+            max_partner_mm = 1000.0
+            for cp in self.contact_pairs:
+                if not cp.enabled:
+                    continue
+                other = cp.body_j if cp.body_i is body else (cp.body_i if cp.body_j is body else None)
+                if other is not None and getattr(other, 'local_aabb_half_extents', None) is not None:
+                    ext_mm = 2.0 * float(np.linalg.norm(other.local_aabb_half_extents)) * 1000.0
+                    if ext_mm > max_partner_mm:
+                        max_partner_mm = ext_mm
+            collision_mesh = PrimitiveGenerator.generate_plane_collision_slab(
+                lateral_mm=max(10000.0, 10.0 * max_partner_mm),
+                depth_mm=max(5000.0, 5.0 * max_partner_mm),
+            )
+        elif mode == 3:
             collision_mesh = body.raw_geom.convex_hull
         else:
             if mode == 1:
@@ -330,8 +362,10 @@ class MBSolver:
         setattr(body, f'collision_regions_mode_{mode}', geometry)
 
     def _get_collision_cache(self, body, mode):
-        """Returns immutable local geometry for region contact evaluation."""
-        return getattr(body, f'collision_regions_mode_{mode}')
+        attr = f'collision_regions_mode_{mode}'
+        if not hasattr(body, attr):
+            self._build_collision_cache(body, mode)
+        return getattr(body, attr)
 
     def prepare_contact_collision_meshes(self):
         """Prebuilds collision caches for all enabled contact pairs before integration starts."""
@@ -339,6 +373,8 @@ class MBSolver:
 
         for cp in self.contact_pairs:
             if not cp.enabled or not cp.body_i.enabled or not cp.body_j.enabled:
+                continue
+            if getattr(cp, 'use_native_geometry', False) and supports_native_contact(cp.body_i, cp.body_j):
                 continue
 
             mode = getattr(cp, 'mesh_mode', 0)
@@ -424,10 +460,12 @@ class MBSolver:
 
     def prepare_static_numba_data(self):
         """ Gathers all static joint data ONCE before the solver loops start. """
-        # --- Only include joints if BOTH bodies are currently enabled ---
+        # --- Only include joints if BOTH bodies are currently enabled and at least one can move ---
         active_joints = [
             j for j in self.joints_list 
             if j.enabled and j.body_i.enabled and j.body_j.enabled
+            and not (getattr(j.body_i, 'is_locked_in_space', j.body_i.is_ground)
+                     and getattr(j.body_j, 'is_locked_in_space', j.body_j.is_ground))
         ]
         N_j = len(active_joints)
         
@@ -445,15 +483,30 @@ class MBSolver:
         
         for k, joint in enumerate(active_joints):
             self.j_types[k] = joint.joint_type.value # 1=Fixed, 2=Spherical, etc.
-            self.b_idx_i[k] = -1 if joint.body_i.is_ground else self.body_index_map[joint.body_i.name]
-            self.b_idx_j[k] = -1 if joint.body_j.is_ground else self.body_index_map[joint.body_j.name]
+            locked_i = getattr(joint.body_i, 'is_locked_in_space', joint.body_i.is_ground)
+            locked_j = getattr(joint.body_j, 'is_locked_in_space', joint.body_j.is_ground)
+            self.b_idx_i[k] = -1 if locked_i else self.body_index_map[joint.body_i.name]
+            self.b_idx_j[k] = -1 if locked_j else self.body_index_map[joint.body_j.name]
             
-            self.j_pos_i[k], self.j_pos_j[k] = joint.local_pos_i, joint.local_pos_j
-            self.j_axis_i[k] = joint.local_axis_i
-            self.j_a_j[k], self.j_b_j[k] = joint.local_a_j, joint.local_b_j
-            
-            # --- THE FIX: Populate Body I arrays ---
-            self.j_a_i[k], self.j_b_i[k] = joint.local_a_i, joint.local_b_i
+            if locked_i and not joint.body_i.is_ground:
+                A_i0 = joint.body_i.principal_axes
+                self.j_pos_i[k] = joint.body_i.cog + A_i0 @ joint.local_pos_i
+                self.j_axis_i[k] = A_i0 @ joint.local_axis_i
+                self.j_a_i[k] = A_i0 @ joint.local_a_i
+                self.j_b_i[k] = A_i0 @ joint.local_b_i
+            else:
+                self.j_pos_i[k] = joint.local_pos_i
+                self.j_axis_i[k] = joint.local_axis_i
+                self.j_a_i[k], self.j_b_i[k] = joint.local_a_i, joint.local_b_i
+
+            if locked_j and not joint.body_j.is_ground:
+                A_j0 = joint.body_j.principal_axes
+                self.j_pos_j[k] = joint.body_j.cog + A_j0 @ joint.local_pos_j
+                self.j_a_j[k] = A_j0 @ joint.local_a_j
+                self.j_b_j[k] = A_j0 @ joint.local_b_j
+            else:
+                self.j_pos_j[k] = joint.local_pos_j
+                self.j_a_j[k], self.j_b_j[k] = joint.local_a_j, joint.local_b_j
             
             if joint.joint_type == JointType.SPHERICAL: self.num_equations += 3
             elif joint.joint_type == JointType.REVOLUTE: self.num_equations += 5
@@ -475,9 +528,9 @@ class MBSolver:
         for k, gear in enumerate(active_gears):
             gear.bind_kinematics() # Calculate Epicyclic Geometry at t=0
             
-            self.g_b_idx_1[k] = -1 if gear.body_1.is_ground else self.body_index_map[gear.body_1.name]
-            self.g_b_idx_2[k] = -1 if gear.body_2.is_ground else self.body_index_map[gear.body_2.name]
-            self.g_b_idx_c[k] = -1 if gear.carrier.is_ground else self.body_index_map[gear.carrier.name]
+            self.g_b_idx_1[k] = self.body_index_map.get(gear.body_1.name, -1)
+            self.g_b_idx_2[k] = self.body_index_map.get(gear.body_2.name, -1)
+            self.g_b_idx_c[k] = self.body_index_map.get(gear.carrier.name, -1)
             
             self.g_n1_loc[k] = gear.n1_loc
             self.g_n2_loc[k] = gear.n2_loc
@@ -1034,8 +1087,8 @@ class MBSolver:
                     
                     b_beta = self.beta if motion.motion_type.value == 0 else 0.0 
                     
-                    idx_i = self.body_index_map.get(joint.body_i.name) if not joint.body_i.is_ground else -1
-                    idx_j = self.body_index_map.get(joint.body_j.name) if not joint.body_j.is_ground else -1
+                    idx_i = self.body_index_map.get(joint.body_i.name, -1)
+                    idx_j = self.body_index_map.get(joint.body_j.name, -1)
                     
                     col_i, col_j = idx_i * 6 if idx_i >= 0 else -1, idx_j * 6 if idx_j >= 0 else -1
                     
@@ -1284,7 +1337,10 @@ class MBSolver:
             
         # --- Export Headers for Forces & Actuators ---
         for force in self.forces_list:
-            if not force.enabled or force.parent_body.is_ground or not force.parent_body.enabled:
+            if (not force.enabled
+                    or force.parent_body.is_ground
+                    or getattr(force.parent_body, 'is_static', False)
+                    or not force.parent_body.enabled):
                 continue
             name = force.name
             if getattr(force, 'is_gravity', False):
@@ -1424,7 +1480,10 @@ class MBSolver:
                             fmt(w_glob[0]), fmt(w_glob[1]), fmt(w_glob[2]),
                             fmt(ke_trans), fmt(ke_rot), fmt(ke_total), fmt(pe), fmt(total_energy)
                         ])
-                        
+                        (not force.enabled
+                                or force.parent_body.is_ground
+                                or getattr(force.parent_body, 'is_static', False)
+                                or not force.parent_body.enabled)
                     # B. --- Record Applied Forces & Actuators ---
                     for force in self.forces_list:
                         if not force.enabled or force.parent_body.is_ground or not force.parent_body.enabled:
@@ -1757,35 +1816,104 @@ class MBSolver:
             print(f"Error exporting CSV: {e}")
             
     def check_broadphase_collisions(self, t):
-        """ Broad Phase: Checks AABB overlap ONLY for explicit Contact Pairs. """
+        """ Broad Phase: Checks AABB / analytical sphere / infinite half-space overlap ONLY for explicit Contact Pairs. """
         active_contacts = []
         
         for cp in self.contact_pairs:
             # Skip if the contact pair or either body is disabled
             if not cp.enabled or not cp.body_i.enabled or not cp.body_j.enabled:
                 continue
-                
-            min_i, max_i = cp.body_i.get_global_aabb()
-            min_j, max_j = cp.body_j.get_global_aabb()
+
+            native_active = getattr(cp, 'use_native_geometry', False) and supports_native_contact(cp.body_i, cp.body_j)
+            if native_active:
+                kind_i = cp.body_i.primitive_spec.kind
+                kind_j = cp.body_j.primitive_spec.kind
+                # Exact O(1) center-distance broad-phase for Sphere-Sphere (no AABB rotation matrices needed)
+                if kind_i == "sphere" and kind_j == "sphere":
+                    r_sum = 0.001 * (
+                        cp.body_i.primitive_spec.params["radius"] + cp.body_j.primitive_spec.params["radius"]
+                    )
+                    d_vec = cp.body_i.cog - cp.body_j.cog
+                    if float(np.dot(d_vec, d_vec)) <= r_sum * r_sum:
+                        active_contacts.append(cp)
+                    continue
+                # Exact signed-height broad-phase for Sphere-Plane
+                if (kind_i == "sphere" and kind_j == "plane") or (kind_i == "plane" and kind_j == "sphere"):
+                    sph_body = cp.body_i if kind_i == "sphere" else cp.body_j
+                    plane_body = cp.body_j if kind_i == "sphere" else cp.body_i
+                    r_s = 0.001 * sph_body.primitive_spec.params["radius"]
+                    n_glob = plane_body.principal_axes[:, 2]
+                    if float(np.dot(sph_body.cog - plane_body.cog, n_glob)) <= r_s:
+                        active_contacts.append(cp)
+                    continue
+                # Exact oriented-support broad-phase for Box-Plane
+                if (kind_i == "box" and kind_j == "plane") or (kind_i == "plane" and kind_j == "box"):
+                    box_body = cp.body_i if kind_i == "box" else cp.body_j
+                    plane_body = cp.body_j if kind_i == "box" else cp.body_i
+                    pb = box_body.primitive_spec.params
+                    n_glob = plane_body.principal_axes[:, 2]
+                    n_loc = np.abs(box_body.principal_axes.T @ n_glob)
+                    ext = 0.0005 * (pb["length_x"] * n_loc[0] + pb["width_y"] * n_loc[1] + pb["height_z"] * n_loc[2])
+                    if float(np.dot(box_body.cog - plane_body.cog, n_glob)) <= ext:
+                        active_contacts.append(cp)
+                    continue
+                # Exact oriented-support broad-phase for Cylinder-Plane
+                if (kind_i == "cylinder" and kind_j == "plane") or (kind_i == "plane" and kind_j == "cylinder"):
+                    cyl_body = cp.body_i if kind_i == "cylinder" else cp.body_j
+                    plane_body = cp.body_j if kind_i == "cylinder" else cp.body_i
+                    pc = cyl_body.primitive_spec.params
+                    n_glob = plane_body.principal_axes[:, 2]
+                    n_loc = cyl_body.principal_axes.T @ n_glob
+                    ext = 0.0005 * pc["length_z"] * abs(float(n_loc[2])) + 0.001 * pc["radius"] * float(np.hypot(n_loc[0], n_loc[1]))
+                    if float(np.dot(cyl_body.cog - plane_body.cog, n_glob)) <= ext:
+                        active_contacts.append(cp)
+                    continue
+                # Exact oriented-support broad-phase for Closed Torus-Plane
+                if (kind_i == "closed_torus" and kind_j == "plane") or (kind_i == "plane" and kind_j == "closed_torus"):
+                    ct_body = cp.body_i if kind_i == "closed_torus" else cp.body_j
+                    plane_body = cp.body_j if kind_i == "closed_torus" else cp.body_i
+                    pt = ct_body.primitive_spec.params
+                    n_glob = plane_body.principal_axes[:, 2]
+                    n_loc = ct_body.principal_axes.T @ n_glob
+                    ext = 0.001 * (pt["minor_radius"] + pt["major_radius"] * float(np.hypot(n_loc[0], n_loc[1])))
+                    if float(np.dot(ct_body.cog - plane_body.cog, n_glob)) <= ext:
+                        active_contacts.append(cp)
+                    continue
+
+            i_plane = getattr(cp.body_i, 'is_plane', False)
+            j_plane = getattr(cp.body_j, 'is_plane', False)
+            if i_plane or j_plane:
+                if i_plane and j_plane:
+                    continue
+                plane_body = cp.body_i if i_plane else cp.body_j
+                other_body = cp.body_j if i_plane else cp.body_i
+                min_b, max_b = other_body.get_global_aabb()
+                if min_b is None:
+                    continue
+                n_glob = plane_body.principal_axes[:, 2]
+                center_b = 0.5 * (min_b + max_b)
+                half_b = 0.5 * (max_b - min_b)
+                # Minimum signed height of the partner AABB along the Plane's +Z empty-space normal
+                min_signed_dist = float(np.dot(center_b - plane_body.cog, n_glob) - np.dot(np.abs(n_glob), half_b))
+                if min_signed_dist <= 0.0:
+                    active_contacts.append(cp)
+                continue
+
+            if native_active and cp.body_i.primitive_spec.kind == "sphere":
+                r_i = 0.001 * cp.body_i.primitive_spec.params["radius"]
+                min_i, max_i = cp.body_i.cog - r_i, cp.body_i.cog + r_i
+            else:
+                min_i, max_i = cp.body_i.get_global_aabb()
+
+            if native_active and cp.body_j.primitive_spec.kind == "sphere":
+                r_j = 0.001 * cp.body_j.primitive_spec.params["radius"]
+                min_j, max_j = cp.body_j.cog - r_j, cp.body_j.cog + r_j
+            else:
+                min_j, max_j = cp.body_j.get_global_aabb()
             
             if min_i is None or min_j is None: 
                 continue
             
-            """    
-            # ==========================================
-            # --- THE DEBUG LOGGER ---
-            # Calculate the exact numerical overlap (positive = overlapping, negative = gap)
-            amt_x = min(max_i[0], max_j[0]) - max(min_i[0], min_j[0])
-            amt_y = min(max_i[1], max_j[1]) - max(min_i[1], min_j[1])
-            amt_z = min(max_i[2], max_j[2]) - max(min_i[2], min_j[2])
-
-            # Print ONLY if the boxes are very close to each other (gap is less than 10mm)
-            if amt_x > -0.01 and amt_y > -0.01 and amt_z > -0.01:
-                # We multiply by 1000 so the console prints it nicely in millimeters
-                print(f"[{t:.3f}s - {cp.name}] AABB Overlaps -> X: {amt_x*1000.0:.3f} mm | Y: {amt_y*1000.0:.3f} mm | Z: {amt_z*1000.0:.3f} mm")
-            # ==========================================
-            """
-                
             # --- The AABB Overlap Math ---
             overlap_x = (min_i[0] <= max_j[0]) and (max_i[0] >= min_j[0])
             overlap_y = (min_i[1] <= max_j[1]) and (max_i[1] >= min_j[1])
@@ -1797,24 +1925,45 @@ class MBSolver:
         return active_contacts    
     
     def evaluate_narrow_phase(self, cp):
-        """Evaluate each disconnected solid overlap once, independent of vertex count."""
+        """Evaluate each disconnected solid overlap once, using analytical geometry when enabled or master mesh regions."""
         profile = self._get_solver_profile()
-        stages = ('boolean_time', 'region_processing_time', 'ray_query_time')
+        stages = ('boolean_time', 'region_processing_time', 'ray_query_time', 'analytical_time')
         pair = profile['pairs'].setdefault(cp.name, dict.fromkeys(
-            ('queries', 'regions', 'time') + stages, 0))
+            ('queries', 'regions', 'time', 'analytical_queries') + stages, 0))
         before = tuple(profile[key] for key in stages)
         started = perf_counter()
         pair['queries'] += 1
         try:
             body_a, body_b = cp.body_i, cp.body_j
-            mesh_mode = getattr(cp, 'mesh_mode', 0)
-            geometry_a = self._get_collision_cache(body_a, mesh_mode)
-            geometry_b = self._get_collision_cache(body_b, mesh_mode)
-            profile['region_intersections'] += 1
-            manifold = geometry_a.contact_regions(
-                geometry_b, body_a.principal_axes, body_a.cog,
-                body_b.principal_axes, body_b.cog, profile=profile)
-            pair['regions'] += len(manifold[2])
+            if getattr(cp, 'use_native_geometry', False) and supports_native_contact(body_a, body_b):
+                profile['analytical_queries'] += 1
+                pair['analytical_queries'] += 1
+                t_ana = perf_counter()
+                try:
+                    manifold = evaluate_analytical_contact(body_a, body_b)
+                finally:
+                    profile['analytical_time'] += perf_counter() - t_ana
+                pair['regions'] += len(manifold[2])
+            else:
+                mesh_mode = getattr(cp, 'mesh_mode', 0)
+                geometry_a = self._get_collision_cache(body_a, mesh_mode)
+                geometry_b = self._get_collision_cache(body_b, mesh_mode)
+                pos_a, pos_b = body_a.cog, body_b.cog
+                # An infinite plane is translationally invariant along its tangential X/Y axes;
+                # shift its proxy slab beneath the partner CoG so collision works anywhere in space.
+                if getattr(body_a, 'is_plane', False) and not getattr(body_b, 'is_plane', False):
+                    rel = pos_b - pos_a
+                    ex, ey = body_a.principal_axes[:, 0], body_a.principal_axes[:, 1]
+                    pos_a = pos_a + np.dot(rel, ex) * ex + np.dot(rel, ey) * ey
+                elif getattr(body_b, 'is_plane', False) and not getattr(body_a, 'is_plane', False):
+                    rel = pos_a - pos_b
+                    ex, ey = body_b.principal_axes[:, 0], body_b.principal_axes[:, 1]
+                    pos_b = pos_b + np.dot(rel, ex) * ex + np.dot(rel, ey) * ey
+                profile['region_intersections'] += 1
+                manifold = geometry_a.contact_regions(
+                    geometry_b, body_a.principal_axes, pos_a,
+                    body_b.principal_axes, pos_b, profile=profile)
+                pair['regions'] += len(manifold[2])
         except ContactResolutionError as exc:
             raise ContactResolutionError(f"Contact '{cp.name}': {exc}") from exc
         except (ValueError, RuntimeError) as exc:
@@ -1826,3 +1975,186 @@ class MBSolver:
             for key, previous in zip(stages, before):
                 pair[key] += profile[key] - previous
         return manifold, empty_contact_manifold()
+
+    @staticmethod
+    def _rot_matrix_from_quat_fast(q):
+        """Fast inline 3x3 rotation matrix from SciPy [qx, qy, qz, qw] quaternion."""
+        n = float(np.linalg.norm(q))
+        if n <= 1e-12:
+            return np.eye(3)
+        x, y, z, w = float(q[0]) / n, float(q[1]) / n, float(q[2]) / n, float(q[3]) / n
+        return np.array([
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z),       2.0 * (x * z + w * y)],
+            [2.0 * (x * y + w * z),       1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+            [2.0 * (x * z - w * y),       2.0 * (y * z + w * x),       1.0 - 2.0 * (x * x + y * y)],
+        ], dtype=np.float64)
+
+    def snapshot_contact_step_state(self):
+        """Captures lightweight per-pair region counts and gear lambdas prior to an adaptive trial step."""
+        pairs = self._get_solver_profile().get('pairs', {})
+        regions = {name: p.get('regions', 0) for name, p in pairs.items()}
+        gear_lambdas = [g.last_lambda for g in self.gear_pairs] if self.gear_pairs else None
+        return regions, gear_lambdas
+
+    def restore_contact_step_state(self, accepted_state, gear_lambdas):
+        """Restores body kinematics and gear reaction state without incurring an extra RHS evaluation."""
+        self.unpack_state(accepted_state)
+        if gear_lambdas is not None:
+            for g, val in zip(self.gear_pairs, gear_lambdas):
+                g.last_lambda = val
+
+    def evaluate_swept_tunnel_guard(self, t0, Y0, t1, Y1, regions_before):
+        """
+        Zero-RHS Continuous Broad-Phase Tunneling Guard (Swept Relative AABB + Cubic Hermite Hull).
+        Returns `(suggested_step_cap, keep_proximity_cap)`:
+          - `suggested_step_cap`: float step cap if `[t0, t1]` jumped across or deep into a contact
+            pair's AABB proximity zone faster than its characteristic thickness without resolving contact;
+            `None` if the step is safe to accept.
+          - `keep_proximity_cap`: `True` if at `t1` a pair's AABBs still overlap without active solid
+            contact (e.g. passing through a hollow torus hole), keeping the local step cap active until exit.
+        """
+        dt = float(t1 - t0)
+        if dt <= 0.0 or not self.contact_pairs:
+            return None, False
+
+        profile_pairs = self._get_solver_profile().get('pairs', {})
+        kin_cache = {}
+
+        def get_kin(body):
+            if body.name in kin_cache:
+                return kin_cache[body.name]
+            idx = self.body_index_map.get(body.name)
+            if idx is None:
+                c_loc = getattr(body, 'local_aabb_center', None)
+                h_loc = getattr(body, 'local_aabb_half_extents', None)
+                if c_loc is None or h_loc is None:
+                    kin_cache[body.name] = None
+                    return None
+                A = body.principal_axes
+                c = body.cog + A @ c_loc
+                h = np.abs(A) @ h_loc
+                res = (c, c, np.zeros(3), np.zeros(3), h, h, h, 0.0, float(np.min(h_loc)))
+                kin_cache[body.name] = res
+                return res
+
+            p_idx = idx * 7
+            v_idx = self.N_pos + idx * 6
+            p0 = Y0[p_idx : p_idx + 3]
+            p1 = Y1[p_idx : p_idx + 3]
+            v0 = Y0[v_idx : v_idx + 3]
+            v1 = Y1[v_idx : v_idx + 3]
+
+            spec = getattr(body, 'primitive_spec', None)
+            if spec is not None and spec.kind == 'sphere':
+                r = 0.001 * spec.params['radius']
+                h = np.array([r, r, r], dtype=np.float64)
+                res = (p0, p1, v0, v1, h, h, h, 0.0, r)
+                kin_cache[body.name] = res
+                return res
+
+            c_loc = getattr(body, 'local_aabb_center', None)
+            h_loc = getattr(body, 'local_aabb_half_extents', None)
+            if c_loc is None or h_loc is None:
+                kin_cache[body.name] = None
+                return None
+
+            A0 = self._rot_matrix_from_quat_fast(Y0[p_idx + 3 : p_idx + 7])
+            A1 = self._rot_matrix_from_quat_fast(Y1[p_idx + 3 : p_idx + 7])
+            c0 = p0 + A0 @ c_loc
+            c1 = p1 + A1 @ c_loc
+            h0 = np.abs(A0) @ h_loc
+            h1 = np.abs(A1) @ h_loc
+            h_max = np.maximum(h0, h1)
+
+            w0 = Y0[v_idx + 3 : v_idx + 6]
+            w1 = Y1[v_idx + 3 : v_idx + 6]
+            w_max = max(float(np.linalg.norm(w0)), float(np.linalg.norm(w1)))
+            r_bound = float(np.linalg.norm(h_loc))
+            rot_travel = r_bound * w_max * dt
+            if rot_travel > 1e-6:
+                h_max = np.minimum(np.full(3, r_bound), h_max + 0.5 * rot_travel)
+
+            res = (c0, c1, v0, v1, h0, h1, h_max, rot_travel, float(np.min(h_loc)))
+            kin_cache[body.name] = res
+            return res
+
+        suggested_cap = None
+        keep_proximity_cap = False
+
+        for cp in self.contact_pairs:
+            if not cp.enabled or not cp.body_i.enabled or not cp.body_j.enabled:
+                continue
+            bi, bj = cp.body_i, cp.body_j
+            i_plane = getattr(bi, 'is_plane', False)
+            j_plane = getattr(bj, 'is_plane', False)
+            if i_plane and j_plane:
+                continue
+
+            step_regions = profile_pairs.get(cp.name, {}).get('regions', 0) - regions_before.get(cp.name, 0)
+
+            if i_plane or j_plane:
+                if step_regions > 0:
+                    continue
+                pb = bi if i_plane else bj
+                ob = bj if i_plane else bi
+                kin_o = get_kin(ob)
+                if kin_o is None:
+                    continue
+                c0, c1, v0, v1, h0, h1, h_max, rot_o, h_min = kin_o
+                n_glob = pb.principal_axes[:, 2]
+                abs_n = np.abs(n_glob)
+                m1 = c0 + (dt / 3.0) * v0
+                m2 = c1 - (dt / 3.0) * v1
+                c_min = np.minimum(np.minimum(c0, c1), np.minimum(m1, m2))
+                c_max = np.maximum(np.maximum(c0, c1), np.maximum(m1, m2))
+                swept_c = 0.5 * (c_min + c_max)
+                swept_h = 0.5 * (c_max - c_min) + h_max
+                if float(np.dot(swept_c - pb.cog, n_glob) - np.dot(abs_n, swept_h)) > 0.0:
+                    continue
+                travel = float(np.linalg.norm(c_max - c_min)) + rot_o
+                g0 = float(np.dot(c0 - pb.cog, n_glob) - np.dot(abs_n, h0))
+                g1 = float(np.dot(c1 - pb.cog, n_glob) - np.dot(abs_n, h1))
+            else:
+                kin_i = get_kin(bi)
+                kin_j = get_kin(bj)
+                if kin_i is None or kin_j is None:
+                    continue
+                ci0, ci1, vi0, vi1, hi0, hi1, hi_max, rot_i, hmin_i = kin_i
+                cj0, cj1, vj0, vj1, hj0, hj1, hj_max, rot_j, hmin_j = kin_j
+
+                r0 = ci0 - cj0
+                r1 = ci1 - cj1
+                H0 = hi0 + hj0
+                H1 = hi1 + hj1
+                g0 = float(np.max(np.abs(r0) - H0))
+                g1 = float(np.max(np.abs(r1) - H1))
+                # If contact force was already evaluated and did not jump clean through from outside to outside, accept!
+                if step_regions > 0 and not (g0 > 0.0 and g1 > 0.0):
+                    continue
+
+                vr0 = vi0 - vj0
+                vr1 = vi1 - vj1
+                rm1 = r0 + (dt / 3.0) * vr0
+                rm2 = r1 - (dt / 3.0) * vr1
+                r_min = np.minimum(np.minimum(r0, r1), np.minimum(rm1, rm2))
+                r_max = np.maximum(np.maximum(r0, r1), np.maximum(rm1, rm2))
+                H_max = hi_max + hj_max
+                if not (r_min[0] <= H_max[0] and r_max[0] >= -H_max[0] and
+                        r_min[1] <= H_max[1] and r_max[1] >= -H_max[1] and
+                        r_min[2] <= H_max[2] and r_max[2] >= -H_max[2]):
+                    continue
+                h_min = min(hmin_i, hmin_j)
+                travel = float(np.linalg.norm(r_max - r_min)) + rot_i + rot_j
+
+            safe_travel = max(0.25 * h_min, 1e-4)
+            if step_regions == 0 and g1 <= 0.0 and travel > 0.05 * safe_travel:
+                keep_proximity_cap = True
+            if travel > safe_travel:
+                if g0 > safe_travel:
+                    frac = min(0.5, max(0.8 * g0 / travel, safe_travel / travel))
+                else:
+                    frac = min(0.5, 0.85 * safe_travel / travel)
+                cap = dt * max(frac, 1e-4)
+                suggested_cap = cap if suggested_cap is None else min(suggested_cap, cap)
+
+        return suggested_cap, keep_proximity_cap

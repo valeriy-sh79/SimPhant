@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.11.1
+#  Version: 2026.12.0
 #  Module: unit_project.py
 #  Description:
 #      Handles saving and loading the complete MBD simulation state, including exporting meshes and project data.
@@ -199,7 +199,7 @@ class ProjectManager:
             mesh_path = os.path.join(meshes_dir, mesh_filename)
             body.mesh.save(mesh_path)
             
-            data["bodies"].append({
+            body_entry = {
                 "name": body.name,
                 "density": body.density,
                 # Saved so reopening the project does not need a mesh volume integral (absent in older files).
@@ -217,8 +217,12 @@ class ProjectManager:
                 "enabled": body.enabled,
                 "visible": body.visible,
                 "base_color": body.base_color,
-                "mesh_file": f"meshes/{mesh_filename}"
-            })
+                "is_static": bool(getattr(body, 'is_static', False)),
+                "mesh_file": f"meshes/{mesh_filename}",
+            }
+            if getattr(body, 'primitive_spec', None) is not None:
+                body_entry["primitive"] = body.primitive_spec.to_dict()
+            data["bodies"].append(body_entry)
             
         # 2. Save Custom Reference Frames (Skip CoGs and Global)
         for rf in app.rframes:
@@ -356,6 +360,7 @@ class ProjectManager:
                 "symmetric_contact_search": getattr(cp, 'symmetric_contact_search', True),
                 "contact_candidate_reduction_enabled": getattr(cp, 'contact_candidate_reduction_enabled', True),
                 "d_max_m": getattr(cp, 'd_max_m', 0.0001),
+                "use_native_geometry": bool(getattr(cp, 'use_native_geometry', False)),
                 "enabled": cp.enabled
             })
 
@@ -532,26 +537,52 @@ class ProjectManager:
             actor = app.plotter.add_mesh(loaded_mesh, color=b_data["base_color"], smooth_shading=True)
             tree_item = QTreeWidgetItem(app.node_bodies, [b_data["name"]])
             
+            from unit_primitives import PrimitiveSpec
+            restored_spec = (
+                PrimitiveSpec.from_dict(b_data["primitive"])
+                if b_data.get("primitive")
+                else None
+            )
+            restored_is_static = bool(b_data.get("is_static", False)) or (
+                restored_spec is not None and restored_spec.is_plane
+            )
+
             # Every mass property is restored from the file, so the mesh integral is skipped.
             # Files saved before "volume" existed derive it as V = m / density (exact for a
             # homogeneous body). Only files lacking the mass data itself (or with a non-positive
             # density) fall back to the original behavior: the constructor recomputes from the mesh.
             mass_keys = ("mass", "inertia_tensor", "principal_inertia", "cog", "principal_axes")
-            has_saved_mass_props = all(k in b_data for k in mass_keys) and b_data.get("density", 0.0) > 1e-12
+            has_saved_mass_props = restored_is_static or (
+                all(k in b_data for k in mass_keys) and b_data.get("density", 0.0) > 1e-12
+            )
 
             # --- THE FIX: Pass restored_trimesh instead of None! ---
-            new_body = RigidBody(b_data["name"], restored_trimesh, loaded_mesh, actor, tree_item,
-                                 skip_mass_calculation=has_saved_mass_props)
+            new_body = RigidBody(
+                b_data["name"],
+                restored_trimesh,
+                loaded_mesh,
+                actor,
+                tree_item,
+                skip_mass_calculation=has_saved_mass_props,
+                primitive_spec=restored_spec,
+                is_static=restored_is_static,
+            )
             
-            new_body.density = b_data["density"]
-            if has_saved_mass_props:
+            new_body.density = 0.0 if restored_is_static else b_data["density"]
+            if restored_is_static:
+                new_body.volume = 0.0
+            elif has_saved_mass_props:
                 new_body.volume = float(b_data["volume"]) if "volume" in b_data else float(b_data["mass"]) / new_body.density
             new_body.cog = np.array(b_data["cog"])
             new_body.principal_axes = np.array(b_data["principal_axes"])
             new_body.pos_angles = np.array(b_data["pos_angles"])
             # --- NEW: Load Initial Velocities (With [0,0,0] fallback for old projects!) ---
-            new_body.initial_velocity = np.array(b_data.get("initial_velocity", [0.0, 0.0, 0.0]))
-            new_body.initial_angular_velocity = np.array(b_data.get("initial_angular_velocity", [0.0, 0.0, 0.0]))
+            if restored_is_static:
+                new_body.initial_velocity = np.zeros(3)
+                new_body.initial_angular_velocity = np.zeros(3)
+            else:
+                new_body.initial_velocity = np.array(b_data.get("initial_velocity", [0.0, 0.0, 0.0]))
+                new_body.initial_angular_velocity = np.array(b_data.get("initial_angular_velocity", [0.0, 0.0, 0.0]))
             
             # Instantly apply them to the dynamic state
             new_body.reset_velocities()
@@ -559,14 +590,21 @@ class ProjectManager:
             new_body.visible = b_data["visible"]
             new_body.base_color = b_data["base_color"]
             
-            # Load exact mass properties directly!
-            new_body.mass = b_data.get("mass", 1.0)
-            new_body.principal_inertia = np.array(b_data.get("principal_inertia", [1,1,1]))
-            new_body.inertia_tensor = np.array(b_data.get("inertia_tensor", np.eye(3).tolist()))
-            
-            # Restore UI check properties
-            new_body.I_check = new_body.principal_axes @ np.diag(new_body.principal_inertia) @ new_body.principal_axes.T
-            new_body.math_error = np.max(np.abs(new_body.inertia_tensor - new_body.I_check))
+            if restored_is_static:
+                new_body.mass = 0.0
+                new_body.principal_inertia = np.zeros(3)
+                new_body.inertia_tensor = np.eye(3)
+                new_body.I_check = np.eye(3)
+                new_body.math_error = 0.0
+            else:
+                # Load exact mass properties directly!
+                new_body.mass = b_data.get("mass", 1.0)
+                new_body.principal_inertia = np.array(b_data.get("principal_inertia", [1,1,1]))
+                new_body.inertia_tensor = np.array(b_data.get("inertia_tensor", np.eye(3).tolist()))
+                
+                # Restore UI check properties
+                new_body.I_check = new_body.principal_axes @ np.diag(new_body.principal_inertia) @ new_body.principal_axes.T
+                new_body.math_error = np.max(np.abs(new_body.inertia_tensor - new_body.I_check))
             
             new_body.update_graphics_matrix(new_body.cog, new_body.principal_axes)
             # --- THE FIX: Regenerate the Local Bounding Box for Collision Detection! ---
@@ -778,6 +816,10 @@ class ProjectManager:
             cp.contact_candidate_reduction_enabled = c_data.get("contact_candidate_reduction_enabled", True)
             # Older save files predate the d_max damping saturation; 0.1mm matches the new UI default.
             cp.d_max_m = c_data.get("d_max_m", 0.0001)
+            from unit_collision import supports_native_contact
+            cp.use_native_geometry = bool(
+                c_data.get("use_native_geometry", False) and supports_native_contact(b_i, b_j)
+            )
             cp.enabled = c_data.get("enabled", True)
             
             app.contact_pairs.append(cp)

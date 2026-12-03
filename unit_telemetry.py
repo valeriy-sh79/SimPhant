@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant™ — Multibody Dynamics Simulation Software
-#  Version: 2026.10.2
+#  Version: 2026.12.0
 #  Module: unit_telemetry.py
 #  Description:
 #      Provides a graphical interface for post-processing and visualizing telemetry data 
@@ -213,8 +213,8 @@ class TelemetryWindow(QMainWindow):
         # 1. Rigid Bodies
         root_bodies = QTreeWidgetItem(self.tree_components, ["Rigid Bodies"])
         for name, body in self.bodies.items():
-            # --- THE FIX: Skip Ground AND disabled bodies ---
-            if body.is_ground or not getattr(body, 'enabled', True): continue 
+            # --- THE FIX: Skip Ground, static Planes, AND disabled bodies ---
+            if body.is_ground or getattr(body, 'is_static', False) or not getattr(body, 'enabled', True): continue 
             
             item = QTreeWidgetItem(root_bodies, [name])
             item.setData(0, Qt.UserRole, {"category": "Body", "name": name})

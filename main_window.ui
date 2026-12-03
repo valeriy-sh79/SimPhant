@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>1383</width>
-    <height>894</height>
+    <width>1379</width>
+    <height>886</height>
    </rect>
   </property>
   <property name="minimumSize">
@@ -686,7 +686,7 @@
        <widget class="Line" name="line_12">
         <property name="geometry">
          <rect>
-          <x>600</x>
+          <x>660</x>
           <y>0</y>
           <width>3</width>
           <height>61</height>
@@ -699,7 +699,7 @@
        <widget class="QToolButton" name="btnBoolean">
         <property name="geometry">
          <rect>
-          <x>610</x>
+          <x>670</x>
           <y>0</y>
           <width>61</width>
           <height>61</height>
@@ -724,17 +724,32 @@
          <bool>true</bool>
         </property>
        </widget>
-       <widget class="Line" name="line_21">
+       <widget class="QToolButton" name="btnPlane">
         <property name="geometry">
          <rect>
-          <x>680</x>
+          <x>590</x>
           <y>0</y>
-          <width>3</width>
+          <width>61</width>
           <height>61</height>
          </rect>
         </property>
-        <property name="orientation">
-         <enum>Qt::Orientation::Vertical</enum>
+        <property name="toolTip">
+         <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Create a Plane &lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+        </property>
+        <property name="text">
+         <string>Plane</string>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>40</width>
+          <height>40</height>
+         </size>
+        </property>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
+        </property>
+        <property name="autoRaise">
+         <bool>true</bool>
         </property>
        </widget>
       </widget>
@@ -1577,7 +1592,7 @@ Define (or auto-detect) a kinematic chain in the GUI, drag or type a target 3D p
     <rect>
      <x>0</x>
      <y>0</y>
-     <width>1383</width>
+     <width>1379</width>
      <height>33</height>
     </rect>
    </property>
@@ -1788,8 +1803,18 @@ Define (or auto-detect) a kinematic chain in the GUI, drag or type a target 3D p
              </layout>
             </item>
             <item>
-             <layout class="QGridLayout" name="gridLayout_48">
+             <layout class="QFormLayout" name="formLayout_3">
               <item row="0" column="0">
+               <widget class="QCheckBox" name="chkApplyAllDensity">
+                <property name="toolTip">
+                 <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;If checked, the specified Density will be applied to all Bodies, and the Mass properties will be recalculated&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+                </property>
+                <property name="text">
+                 <string>Apply Overall Density</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
                <spacer name="horizontalSpacer_17">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
@@ -1802,17 +1827,17 @@ Define (or auto-detect) a kinematic chain in the GUI, drag or type a target 3D p
                 </property>
                </spacer>
               </item>
-              <item row="0" column="1">
-               <widget class="QCheckBox" name="chkApplyAllDensity">
-                <property name="toolTip">
-                 <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;If checked, the specified Density will be applied to all Bodies, and the Mass properties will be recalculated&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
-                </property>
-                <property name="text">
-                 <string>Apply Overall Density</string>
-                </property>
-               </widget>
-              </item>
              </layout>
+            </item>
+            <item>
+             <widget class="QPushButton" name="btnEditPrimitive">
+              <property name="toolTip">
+               <string>Change the Body Color</string>
+              </property>
+              <property name="text">
+               <string>Edit Primitive</string>
+              </property>
+             </widget>
             </item>
             <item>
              <widget class="QTextBrowser" name="txbBodyProperties">
@@ -5451,6 +5476,34 @@ li.checked::marker { content: &quot;\2612&quot;; }
              </widget>
             </item>
             <item>
+             <layout class="QFormLayout" name="formLayout_5">
+              <item row="0" column="0">
+               <widget class="QRadioButton" name="rbnCAD_Mesh">
+                <property name="text">
+                 <string>CAD Mesh</string>
+                </property>
+                <property name="checked">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QRadioButton" name="rbnNativeGeometry">
+                <property name="text">
+                 <string>Native Geometry</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <widget class="Line" name="line_21">
+              <property name="orientation">
+               <enum>Qt::Orientation::Horizontal</enum>
+              </property>
+             </widget>
+            </item>
+            <item>
              <layout class="QGridLayout" name="gridLayout_41">
               <item row="0" column="0">
                <widget class="QLabel" name="lblContactStiffness">
@@ -6558,6 +6611,33 @@ li.checked::marker { content: &quot;\2612&quot;; }
            </property>
            <layout class="QVBoxLayout" name="verticalLayout_35">
             <item>
+             <layout class="QFormLayout" name="formLayout_4">
+              <item row="0" column="0">
+               <widget class="QLabel" name="label_103">
+                <property name="frameShape">
+                 <enum>QFrame::Shape::NoFrame</enum>
+                </property>
+                <property name="frameShadow">
+                 <enum>QFrame::Shadow::Plain</enum>
+                </property>
+                <property name="text">
+                 <string>Name   </string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="Edit_PrimitiveName">
+                <property name="enabled">
+                 <bool>true</bool>
+                </property>
+                <property name="readOnly">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
              <layout class="QGridLayout" name="gridLayout_57">
               <item row="0" column="0">
                <widget class="QLabel" name="label_109">
@@ -6666,6 +6746,11 @@ li.checked::marker { content: &quot;\2612&quot;; }
                   <string>Link</string>
                  </property>
                 </item>
+                <item>
+                 <property name="text">
+                  <string>Plane</string>
+                 </property>
+                </item>
                </widget>
               </item>
               <item row="1" column="0">
@@ -6758,8 +6843,15 @@ li.checked::marker { content: &quot;\2612&quot;; }
              </layout>
             </item>
             <item>
-             <layout class="QGridLayout" name="gridLayout_59">
-              <item row="0" column="0">
+             <widget class="QCheckBox" name="chkPrimitiveOption">
+              <property name="text">
+               <string>Option Primitive</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout">
+              <item>
                <widget class="QPushButton" name="btnCreatePrimitive">
                 <property name="toolTip">
                  <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Create new Primitive with specified dimensions.&lt;/p&gt;&lt;p&gt;Note: once the Body is created, its dimensions cannot be modified.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
@@ -6769,7 +6861,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                 </property>
                </widget>
               </item>
-              <item row="0" column="1">
+              <item>
                <spacer name="horizontalSpacer_21">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
@@ -6781,6 +6873,22 @@ li.checked::marker { content: &quot;\2612&quot;; }
                  </size>
                 </property>
                </spacer>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnUpdatePrimitive">
+                <property name="maximumSize">
+                 <size>
+                  <width>36</width>
+                  <height>26</height>
+                 </size>
+                </property>
+                <property name="text">
+                 <string/>
+                </property>
+                <property name="icon">
+                 <iconset theme="QIcon::ThemeIcon::SyncSynchronizing"/>
+                </property>
+               </widget>
               </item>
              </layout>
             </item>
@@ -7183,8 +7291,8 @@ li.checked::marker { content: &quot;\2612&quot;; }
            <property name="title">
             <string>Boolean Operation</string>
            </property>
-           <layout class="QVBoxLayout" name="verticalLayout_41">
-            <item>
+           <layout class="QGridLayout" name="gridLayout_74">
+            <item row="0" column="0">
              <layout class="QGridLayout" name="gridLayout_71">
               <item row="1" column="0">
                <widget class="QLabel" name="label_92">
@@ -7222,15 +7330,39 @@ li.checked::marker { content: &quot;\2612&quot;; }
               </item>
              </layout>
             </item>
-            <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_5">
+            <item row="1" column="0">
+             <layout class="QVBoxLayout" name="verticalLayout_41">
               <item>
                <widget class="QPushButton" name="btnUniteBodies">
                 <property name="toolTip">
-                 <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Crate new Body as a new united CAD mesh of the selected Body_I and Body_J.&lt;/p&gt;&lt;p&gt;If Body_I and Body_J do not intersect, the new Body will not created.&lt;/p&gt;&lt;p&gt;In any case, the original Body_I and Body_J remain untouched.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+                 <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Create new Body as a new united CAD mesh of the selected Body_I and Body_J.&lt;/p&gt;&lt;p&gt;If Body_I and Body_J do not intersect, the new Body will not created.&lt;/p&gt;&lt;p&gt;In any case, the original Body_I and Body_J remain untouched.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
                 </property>
                 <property name="text">
                  <string>Unite as New Body</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnCutOutBodies">
+                <property name="toolTip">
+                 <string>Create new Body: Cut out Body_J from Body_I.
+If Body_I and Body_J do not intersect, the new Body will not created.
+In any case, the original Body_I and Body_J remain untouched.</string>
+                </property>
+                <property name="text">
+                 <string>Cut out Bodies</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnIntersectBodies">
+                <property name="toolTip">
+                 <string>Create a new Body as Intersection of Body_J and Body_I.
+If Body_I and Body_J do not intersect, the new Body will not created.
+In any case, the original Body_I and Body_J remain untouched.</string>
+                </property>
+                <property name="text">
+                 <string>Intersect Bodies</string>
                 </property>
                </widget>
               </item>
@@ -7240,25 +7372,12 @@ li.checked::marker { content: &quot;\2612&quot;; }
                  <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Clear the fields for bodies selection.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
                 </property>
                 <property name="text">
-                 <string>Clean</string>
+                 <string>Clean selection</string>
                 </property>
                 <property name="icon">
                  <iconset theme="edit-clear"/>
                 </property>
                </widget>
-              </item>
-              <item>
-               <spacer name="horizontalSpacer_27">
-                <property name="orientation">
-                 <enum>Qt::Orientation::Horizontal</enum>
-                </property>
-                <property name="sizeHint" stdset="0">
-                 <size>
-                  <width>40</width>
-                  <height>20</height>
-                 </size>
-                </property>
-               </spacer>
               </item>
              </layout>
             </item>
@@ -7342,7 +7461,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
    <property name="minimumSize">
     <size>
      <width>98</width>
-     <height>80</height>
+     <height>122</height>
     </size>
    </property>
    <attribute name="dockWidgetArea">

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.11.1
+#  Version: 2026.12.0
 #  Module: unit_collision.py
 #  Description:
 #      Defines the ContactPair class for handling collision interactions between rigid bodies, 
@@ -26,12 +26,27 @@
 #  along with SimPhant.  If not, see <https://www.gnu.org/licenses/>.
 # =============================================================================
 
+import math
 import numpy as np
 import trimesh
 from contextlib import contextmanager
 from time import perf_counter
 from manifold3d import Error, Manifold, Mesh64
 from trimesh.ray.ray_triangle import ray_triangle_candidates
+from math_kernels import (
+    box_plane_contact_numba,
+    box_box_contact_numba,
+    box_cylinder_contact_numba,
+    box_closed_torus_contact_numba,
+    cylinder_plane_contact_numba,
+    closed_torus_plane_contact_numba,
+    cylinder_cylinder_contact_numba,
+    cylinder_closed_torus_contact_numba,
+    closed_torus_closed_torus_contact_numba,
+)
+
+ANALYTICAL_DEPTH_TOL = 1e-12
+MM_TO_M_SCALE = 0.001
 
 
 @contextmanager
@@ -178,18 +193,608 @@ class RegionContactGeometry:
                     np.ascontiguousarray(depths[order]))
 
 
+def _single_contact_manifold(point, normal, depth):
+    """Packs one global contact point, unit normal (pushing body_a away from body_b), and depth."""
+    pts = np.empty((1, 3), dtype=np.float64)
+    nrms = np.empty((1, 3), dtype=np.float64)
+    deps = np.empty(1, dtype=np.float64)
+    pts[0] = point
+    nrms[0] = normal
+    deps[0] = depth
+    return pts, nrms, deps
+
+
+def _reversed_contact(handler):
+    """Adapts a (primary, secondary) handler to (secondary, primary) by negating the separating normal."""
+    def _wrapped(body_a, body_b):
+        pts, nrms, deps = handler(body_b, body_a)
+        if len(deps) == 0:
+            return pts, nrms, deps
+        return pts, np.ascontiguousarray(-nrms), deps
+    return _wrapped
+
+
+def _contact_sphere_sphere(sph_a, sph_b):
+    """Analytical contact between Sphere A and Sphere B."""
+    r_a = sph_a.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    r_b = sph_b.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    r_sum = r_a + r_b
+
+    d_vec = sph_a.cog - sph_b.cog
+    dist_sq = float(np.dot(d_vec, d_vec))
+    if dist_sq >= r_sum * r_sum:
+        return empty_contact_manifold()
+
+    dist = math.sqrt(dist_sq)
+    depth = r_sum - dist
+    if depth <= ANALYTICAL_DEPTH_TOL:
+        return empty_contact_manifold()
+
+    if dist <= abs(r_a - r_b) + ANALYTICAL_DEPTH_TOL or dist <= ANALYTICAL_DEPTH_TOL:
+        raise ContactResolutionError(
+            f"Unresolved or contained sphere overlap between '{sph_a.name}' and '{sph_b.name}'."
+        )
+
+    normal = d_vec / dist
+    p_a = sph_a.cog - r_a * normal
+    p_b = sph_b.cog + r_b * normal
+    point = 0.5 * (p_a + p_b)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_sphere_plane(sph, plane):
+    """
+    Analytical contact between a Sphere and an infinite half-space Plane.
+    Plane local +Z points into empty space; (x - plane.cog) . n_plane <= 0 is solid.
+    """
+    r_s = sph.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    n_raw = plane.principal_axes[:, 2]
+    n_len = float(np.linalg.norm(n_raw))
+    if n_len <= 1e-12:
+        raise ContactResolutionError(f"Degenerate normal vector on Plane '{plane.name}'.")
+    normal = n_raw / n_len if abs(n_len - 1.0) > 1e-12 else n_raw.copy()
+
+    signed_h = float(np.dot(sph.cog - plane.cog, normal))
+    depth = r_s - signed_h
+    if depth <= ANALYTICAL_DEPTH_TOL:
+        return empty_contact_manifold()
+
+    p_sphere = sph.cog - r_s * normal
+    p_plane = sph.cog - signed_h * normal
+    point = 0.5 * (p_sphere + p_plane)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_sphere_box(sph, box):
+    """Analytical contact between a Sphere and an oriented Box (face, edge, and corner regimes)."""
+    r_s = sph.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    p_box = box.primitive_spec.params
+    hx = 0.5 * p_box["length_x"] * MM_TO_M_SCALE
+    hy = 0.5 * p_box["width_y"] * MM_TO_M_SCALE
+    hz = 0.5 * p_box["height_z"] * MM_TO_M_SCALE
+
+    A_b = box.principal_axes
+    u = A_b.T @ (sph.cog - box.cog)
+
+    qx = min(max(float(u[0]), -hx), hx)
+    qy = min(max(float(u[1]), -hy), hy)
+    qz = min(max(float(u[2]), -hz), hz)
+
+    wx = float(u[0]) - qx
+    wy = float(u[1]) - qy
+    wz = float(u[2]) - qz
+    dist_sq = wx * wx + wy * wy + wz * wz
+    if dist_sq >= r_s * r_s:
+        return empty_contact_manifold()
+
+    far_sq = (abs(float(u[0])) + hx) ** 2 + (abs(float(u[1])) + hy) ** 2 + (abs(float(u[2])) + hz) ** 2
+    if far_sq <= (r_s + ANALYTICAL_DEPTH_TOL) ** 2:
+        raise ContactResolutionError(
+            f"Unresolved containment of Box '{box.name}' inside Sphere '{sph.name}'."
+        )
+
+    dist = math.sqrt(dist_sq)
+    depth = r_s - dist
+    if depth <= ANALYTICAL_DEPTH_TOL:
+        return empty_contact_manifold()
+
+    if dist <= ANALYTICAL_DEPTH_TOL:
+        mx = hx - abs(float(u[0]))
+        my = hy - abs(float(u[1]))
+        mz = hz - abs(float(u[2]))
+        if min(mx, my, mz) > ANALYTICAL_DEPTH_TOL:
+            raise ContactResolutionError(
+                f"Overlap wraps beyond separating surface: Sphere '{sph.name}' center inside Box '{box.name}'."
+            )
+        n_loc = np.array([
+            math.copysign(1.0, float(u[0])) if mx <= ANALYTICAL_DEPTH_TOL else 0.0,
+            math.copysign(1.0, float(u[1])) if my <= ANALYTICAL_DEPTH_TOL else 0.0,
+            math.copysign(1.0, float(u[2])) if mz <= ANALYTICAL_DEPTH_TOL else 0.0,
+        ], dtype=np.float64)
+        n_mag = float(np.linalg.norm(n_loc))
+        if n_mag <= 1e-12:
+            raise ContactResolutionError(f"Ambiguous surface normal between '{sph.name}' and '{box.name}'.")
+        n_loc /= n_mag
+    else:
+        n_loc = np.array([wx / dist, wy / dist, wz / dist], dtype=np.float64)
+
+    q_loc = np.array([qx, qy, qz], dtype=np.float64)
+    p_s_loc = u - r_s * n_loc
+    p_c_loc = 0.5 * (p_s_loc + q_loc)
+
+    normal = A_b @ n_loc
+    point = box.cog + A_b @ p_c_loc
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_sphere_cylinder(sph, cyl):
+    """Analytical contact between a Sphere and a solid Cylinder (side barrel, flat caps, and rims)."""
+    r_s = sph.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    r_c = cyl.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    hz = 0.5 * cyl.primitive_spec.params["length_z"] * MM_TO_M_SCALE
+
+    A_c = cyl.principal_axes
+    u = A_c.T @ (sph.cog - cyl.cog)
+    ux, uy, uz = float(u[0]), float(u[1]), float(u[2])
+
+    rho = math.hypot(ux, uy)
+    rho_q = min(rho, r_c)
+    z_q = min(max(uz, -hz), hz)
+
+    dr = rho - rho_q
+    dz = uz - z_q
+    dist_sq = dr * dr + dz * dz
+    if dist_sq >= r_s * r_s:
+        return empty_contact_manifold()
+
+    far_sq = (rho + r_c) ** 2 + (abs(uz) + hz) ** 2
+    if far_sq <= (r_s + ANALYTICAL_DEPTH_TOL) ** 2:
+        raise ContactResolutionError(
+            f"Unresolved containment of Cylinder '{cyl.name}' inside Sphere '{sph.name}'."
+        )
+
+    dist = math.sqrt(dist_sq)
+    depth = r_s - dist
+    if depth <= ANALYTICAL_DEPTH_TOL:
+        return empty_contact_manifold()
+
+    if rho > 1e-15:
+        er_x, er_y = ux / rho, uy / rho
+    else:
+        er_x, er_y = 1.0, 0.0
+
+    if dist <= ANALYTICAL_DEPTH_TOL:
+        m_rad = r_c - rho
+        m_ax = hz - abs(uz)
+        if min(m_rad, m_ax) > ANALYTICAL_DEPTH_TOL:
+            raise ContactResolutionError(
+                f"Overlap wraps beyond separating surface: Sphere '{sph.name}' center inside Cylinder '{cyl.name}'."
+            )
+        nr = 1.0 if (m_rad <= ANALYTICAL_DEPTH_TOL and rho > 1e-15) else 0.0
+        nz = math.copysign(1.0, uz) if m_ax <= ANALYTICAL_DEPTH_TOL else 0.0
+        n_mag = math.hypot(nr, nz)
+        if n_mag <= 1e-12:
+            raise ContactResolutionError(f"Ambiguous surface normal between '{sph.name}' and '{cyl.name}'.")
+        nr /= n_mag
+        nz /= n_mag
+        n_loc = np.array([nr * er_x, nr * er_y, nz], dtype=np.float64)
+    else:
+        nr = dr / dist
+        nz = dz / dist
+        n_loc = np.array([nr * er_x, nr * er_y, nz], dtype=np.float64)
+
+    q_loc = np.array([rho_q * er_x, rho_q * er_y, z_q], dtype=np.float64)
+    p_s_loc = u - r_s * n_loc
+    p_c_loc = 0.5 * (p_s_loc + q_loc)
+
+    normal = A_c @ n_loc
+    point = cyl.cog + A_c @ p_c_loc
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_sphere_closed_torus(sph, ctorus):
+    """
+    Analytical contact between a Sphere and a Closed Torus (convex hull of torus = Disk(R) (+) Sphere(r_min)).
+    Seamlessly covers flat circular end-faces and the semicircular outer torus rim.
+    """
+    r_s = sph.primitive_spec.params["radius"] * MM_TO_M_SCALE
+    r_maj = ctorus.primitive_spec.params["major_radius"] * MM_TO_M_SCALE
+    r_min = ctorus.primitive_spec.params["minor_radius"] * MM_TO_M_SCALE
+    r_sum = r_s + r_min
+
+    A_t = ctorus.principal_axes
+    u = A_t.T @ (sph.cog - ctorus.cog)
+    ux, uy, uz = float(u[0]), float(u[1]), float(u[2])
+
+    rho = math.hypot(ux, uy)
+    rho_d = min(rho, r_maj)
+    dr = rho - rho_d
+    dz = uz
+
+    dist_disk_sq = dr * dr + dz * dz
+    if dist_disk_sq >= r_sum * r_sum:
+        return empty_contact_manifold()
+
+    far_dist = math.hypot(rho + r_maj, abs(dz)) + r_min
+    if far_dist <= r_s + ANALYTICAL_DEPTH_TOL:
+        raise ContactResolutionError(
+            f"Unresolved containment of Closed Torus '{ctorus.name}' inside Sphere '{sph.name}'."
+        )
+
+    dist_disk = math.sqrt(dist_disk_sq)
+    depth = r_sum - dist_disk
+    if depth <= ANALYTICAL_DEPTH_TOL:
+        return empty_contact_manifold()
+
+    if dist_disk < r_min - ANALYTICAL_DEPTH_TOL or dist_disk <= ANALYTICAL_DEPTH_TOL:
+        raise ContactResolutionError(
+            f"Overlap wraps beyond separating surface: Sphere '{sph.name}' center inside Closed Torus '{ctorus.name}'."
+        )
+
+    if rho > 1e-15:
+        er_x, er_y = ux / rho, uy / rho
+    else:
+        er_x, er_y = 1.0, 0.0
+
+    nr = dr / dist_disk
+    nz = dz / dist_disk
+    n_loc = np.array([nr * er_x, nr * er_y, nz], dtype=np.float64)
+
+    q_disk = np.array([rho_d * er_x, rho_d * er_y, 0.0], dtype=np.float64)
+    p_t_loc = q_disk + r_min * n_loc
+    p_s_loc = u - r_s * n_loc
+    p_c_loc = 0.5 * (p_s_loc + p_t_loc)
+
+    normal = A_t @ n_loc
+    point = ctorus.cog + A_t @ p_c_loc
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_box_plane(box, plane):
+    """
+    Analytical contact between an oriented Box and an infinite half-space Plane.
+    Uses exact support depth and exact 3D clipped-polyhedron volume centroid.
+    """
+    p_box = box.primitive_spec.params
+    hx = 0.5 * p_box["length_x"] * MM_TO_M_SCALE
+    hy = 0.5 * p_box["width_y"] * MM_TO_M_SCALE
+    hz = 0.5 * p_box["height_z"] * MM_TO_M_SCALE
+
+    n_raw = plane.principal_axes[:, 2]
+    n_len = float(np.linalg.norm(n_raw))
+    if n_len <= 1e-12:
+        raise ContactResolutionError(f"Degenerate normal vector on Plane '{plane.name}'.")
+    normal_glob = n_raw / n_len if abs(n_len - 1.0) > 1e-12 else n_raw.copy()
+
+    A_b = box.principal_axes
+    n_loc = A_b.T @ normal_glob
+    signed_h = float(np.dot(box.cog - plane.cog, normal_glob))
+
+    status, cx, cy, cz, depth = box_plane_contact_numba(
+        hx, hy, hz, float(n_loc[0]), float(n_loc[1]), float(n_loc[2]), signed_h
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Overlap wraps beyond separating surface between Box '{box.name}' and Plane '{plane.name}'."
+        )
+    point = box.cog + A_b @ np.array([cx, cy, cz], dtype=np.float64)
+    return _single_contact_manifold(point, normal_glob, depth)
+
+
+def _contact_box_box(box_a, box_b):
+    """
+    Analytical contact between two oriented Boxes via 15-axis SAT + 3D Sutherland-Hodgman
+    intersection polyhedron volume centroid, area-weighted normal, and exact ray-interval depth.
+    """
+    pa = box_a.primitive_spec.params
+    pb = box_b.primitive_spec.params
+    hax = 0.5 * pa["length_x"] * MM_TO_M_SCALE
+    hay = 0.5 * pa["width_y"] * MM_TO_M_SCALE
+    haz = 0.5 * pa["height_z"] * MM_TO_M_SCALE
+    hbx = 0.5 * pb["length_x"] * MM_TO_M_SCALE
+    hby = 0.5 * pb["width_y"] * MM_TO_M_SCALE
+    hbz = 0.5 * pb["height_z"] * MM_TO_M_SCALE
+
+    A_a = box_a.principal_axes
+    A_b = box_b.principal_axes
+    R_ab = np.ascontiguousarray(A_a.T @ A_b, dtype=np.float64)
+    t_ab = np.ascontiguousarray(A_a.T @ (box_b.cog - box_a.cog), dtype=np.float64)
+
+    status, cx, cy, cz, nx, ny, nz, depth = box_box_contact_numba(
+        hax, hay, haz, hbx, hby, hbz, R_ab, t_ab
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Unresolved or wrapped overlap between Box '{box_a.name}' and Box '{box_b.name}'."
+        )
+    point = box_a.cog + A_a @ np.array([cx, cy, cz], dtype=np.float64)
+    normal = A_a @ np.array([nx, ny, nz], dtype=np.float64)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_box_cylinder(box, cyl):
+    """
+    Analytical contact between an oriented Box and a solid Cylinder across barrel, end-cap,
+    rim, box-edge, and box-corner regimes.
+    """
+    pb = box.primitive_spec.params
+    pc = cyl.primitive_spec.params
+    hx = 0.5 * pb["length_x"] * MM_TO_M_SCALE
+    hy = 0.5 * pb["width_y"] * MM_TO_M_SCALE
+    hz = 0.5 * pb["height_z"] * MM_TO_M_SCALE
+    r_cyl = pc["radius"] * MM_TO_M_SCALE
+    hc_cyl = 0.5 * pc["length_z"] * MM_TO_M_SCALE
+
+    A_b = box.principal_axes
+    A_c = cyl.principal_axes
+    R_bc = np.ascontiguousarray(A_b.T @ A_c, dtype=np.float64)
+    cc = np.ascontiguousarray(A_b.T @ (cyl.cog - box.cog), dtype=np.float64)
+
+    status, cx, cy, cz, nx, ny, nz, depth = box_cylinder_contact_numba(
+        hx, hy, hz, r_cyl, hc_cyl, R_bc, cc
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Unresolved or wrapped overlap between Box '{box.name}' and Cylinder '{cyl.name}'."
+        )
+    point = box.cog + A_b @ np.array([cx, cy, cz], dtype=np.float64)
+    normal = A_b @ np.array([nx, ny, nz], dtype=np.float64)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_box_closed_torus(box, ctorus):
+    """
+    Analytical contact between an oriented Box and a Closed Torus (Disk(R_maj) (+) Sphere(r_min)).
+    """
+    pb = box.primitive_spec.params
+    pt = ctorus.primitive_spec.params
+    hx = 0.5 * pb["length_x"] * MM_TO_M_SCALE
+    hy = 0.5 * pb["width_y"] * MM_TO_M_SCALE
+    hz = 0.5 * pb["height_z"] * MM_TO_M_SCALE
+    r_maj = pt["major_radius"] * MM_TO_M_SCALE
+    r_min = pt["minor_radius"] * MM_TO_M_SCALE
+
+    A_b = box.principal_axes
+    A_t = ctorus.principal_axes
+    R_bt = np.ascontiguousarray(A_b.T @ A_t, dtype=np.float64)
+    ct = np.ascontiguousarray(A_b.T @ (ctorus.cog - box.cog), dtype=np.float64)
+
+    status, cx, cy, cz, nx, ny, nz, depth = box_closed_torus_contact_numba(
+        hx, hy, hz, r_maj, r_min, R_bt, ct
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Unresolved or wrapped overlap between Box '{box.name}' and Closed Torus '{ctorus.name}'."
+        )
+    point = box.cog + A_b @ np.array([cx, cy, cz], dtype=np.float64)
+    normal = A_b @ np.array([nx, ny, nz], dtype=np.float64)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_cylinder_plane(cyl, plane):
+    """
+    Analytical contact between an oriented Cylinder and a static infinite half-space Plane (+Z outward normal).
+    """
+    pc = cyl.primitive_spec.params
+    r_cyl = pc["radius"] * MM_TO_M_SCALE
+    hc = 0.5 * pc["length_z"] * MM_TO_M_SCALE
+
+    n_raw = plane.principal_axes[:, 2]
+    n_len = float(np.linalg.norm(n_raw))
+    if n_len <= 1e-12:
+        raise ContactResolutionError(f"Degenerate normal vector on Plane '{plane.name}'.")
+    normal_glob = n_raw / n_len if abs(n_len - 1.0) > 1e-12 else n_raw.copy()
+
+    A_c = cyl.principal_axes
+    n_loc = A_c.T @ normal_glob
+    signed_h = float(np.dot(cyl.cog - plane.cog, normal_glob))
+
+    status, cx, cy, cz, depth = cylinder_plane_contact_numba(
+        r_cyl, hc, float(n_loc[0]), float(n_loc[1]), float(n_loc[2]), signed_h
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Overlap wraps beyond separating surface between Cylinder '{cyl.name}' and Plane '{plane.name}'."
+        )
+    point = cyl.cog + A_c @ np.array([cx, cy, cz], dtype=np.float64)
+    return _single_contact_manifold(point, normal_glob, depth)
+
+
+def _contact_closed_torus_plane(ctorus, plane):
+    """
+    Analytical contact between an oriented Closed Torus and a static infinite half-space Plane (+Z outward normal).
+    """
+    pt = ctorus.primitive_spec.params
+    r_maj = pt["major_radius"] * MM_TO_M_SCALE
+    r_min = pt["minor_radius"] * MM_TO_M_SCALE
+
+    n_raw = plane.principal_axes[:, 2]
+    n_len = float(np.linalg.norm(n_raw))
+    if n_len <= 1e-12:
+        raise ContactResolutionError(f"Degenerate normal vector on Plane '{plane.name}'.")
+    normal_glob = n_raw / n_len if abs(n_len - 1.0) > 1e-12 else n_raw.copy()
+
+    A_t = ctorus.principal_axes
+    n_loc = A_t.T @ normal_glob
+    signed_h = float(np.dot(ctorus.cog - plane.cog, normal_glob))
+
+    status, cx, cy, cz, depth = closed_torus_plane_contact_numba(
+        r_maj, r_min, float(n_loc[0]), float(n_loc[1]), float(n_loc[2]), signed_h
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Overlap wraps beyond separating surface between Closed Torus '{ctorus.name}' and Plane '{plane.name}'."
+        )
+    point = ctorus.cog + A_t @ np.array([cx, cy, cz], dtype=np.float64)
+    return _single_contact_manifold(point, normal_glob, depth)
+
+
+def _contact_cylinder_cylinder(cyl_a, cyl_b):
+    """
+    Analytical contact between two oriented Cylinders via S^2 support MTV + analytical ray-interval integration.
+    """
+    pa = cyl_a.primitive_spec.params
+    pb = cyl_b.primitive_spec.params
+    r_a = pa["radius"] * MM_TO_M_SCALE
+    h_a = 0.5 * pa["length_z"] * MM_TO_M_SCALE
+    r_b = pb["radius"] * MM_TO_M_SCALE
+    h_b = 0.5 * pb["length_z"] * MM_TO_M_SCALE
+
+    A_a = cyl_a.principal_axes
+    A_b = cyl_b.principal_axes
+    R_ab = np.ascontiguousarray(A_a.T @ A_b, dtype=np.float64)
+    c_b = np.ascontiguousarray(A_a.T @ (cyl_b.cog - cyl_a.cog), dtype=np.float64)
+
+    status, cx, cy, cz, nx, ny, nz, depth = cylinder_cylinder_contact_numba(
+        r_a, h_a, r_b, h_b, R_ab, c_b
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Unresolved or wrapped overlap between Cylinder '{cyl_a.name}' and Cylinder '{cyl_b.name}'."
+        )
+    point = cyl_a.cog + A_a @ np.array([cx, cy, cz], dtype=np.float64)
+    normal = A_a @ np.array([nx, ny, nz], dtype=np.float64)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_cylinder_closed_torus(cyl, ctorus):
+    """
+    Analytical contact between an oriented Cylinder and a Closed Torus (Disk(R_maj) (+) Sphere(r_min)).
+    """
+    pc = cyl.primitive_spec.params
+    pt = ctorus.primitive_spec.params
+    r_cyl = pc["radius"] * MM_TO_M_SCALE
+    hc = 0.5 * pc["length_z"] * MM_TO_M_SCALE
+    r_maj = pt["major_radius"] * MM_TO_M_SCALE
+    r_min = pt["minor_radius"] * MM_TO_M_SCALE
+
+    A_c = cyl.principal_axes
+    A_t = ctorus.principal_axes
+    R_ct = np.ascontiguousarray(A_c.T @ A_t, dtype=np.float64)
+    ct = np.ascontiguousarray(A_c.T @ (ctorus.cog - cyl.cog), dtype=np.float64)
+
+    status, cx, cy, cz, nx, ny, nz, depth = cylinder_closed_torus_contact_numba(
+        r_cyl, hc, r_maj, r_min, R_ct, ct
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Unresolved or wrapped overlap between Cylinder '{cyl.name}' and Closed Torus '{ctorus.name}'."
+        )
+    point = cyl.cog + A_c @ np.array([cx, cy, cz], dtype=np.float64)
+    normal = A_c @ np.array([nx, ny, nz], dtype=np.float64)
+    return _single_contact_manifold(point, normal, depth)
+
+
+def _contact_closed_torus_closed_torus(torus_a, torus_b):
+    """
+    Analytical contact between two oriented Closed Tori via exact 3D Disk-Disk closest distance.
+    """
+    pa = torus_a.primitive_spec.params
+    pb = torus_b.primitive_spec.params
+    r_maj_a = pa["major_radius"] * MM_TO_M_SCALE
+    r_min_a = pa["minor_radius"] * MM_TO_M_SCALE
+    r_maj_b = pb["major_radius"] * MM_TO_M_SCALE
+    r_min_b = pb["minor_radius"] * MM_TO_M_SCALE
+
+    A_a = torus_a.principal_axes
+    A_b = torus_b.principal_axes
+    R_ab = np.ascontiguousarray(A_a.T @ A_b, dtype=np.float64)
+    c_b = np.ascontiguousarray(A_a.T @ (torus_b.cog - torus_a.cog), dtype=np.float64)
+
+    status, cx, cy, cz, nx, ny, nz, depth = closed_torus_closed_torus_contact_numba(
+        r_maj_a, r_min_a, r_maj_b, r_min_b, R_ab, c_b
+    )
+    if status == 0:
+        return empty_contact_manifold()
+    if status < 0:
+        raise ContactResolutionError(
+            f"Unresolved or wrapped overlap between Closed Torus '{torus_a.name}' and Closed Torus '{torus_b.name}'."
+        )
+    point = torus_a.cog + A_a @ np.array([cx, cy, cz], dtype=np.float64)
+    normal = A_a @ np.array([nx, ny, nz], dtype=np.float64)
+    return _single_contact_manifold(point, normal, depth)
+
+
+ANALYTICAL_CONTACT_DISPATCH = {
+    ("sphere", "sphere"): _contact_sphere_sphere,
+    ("sphere", "plane"): _contact_sphere_plane,
+    ("plane", "sphere"): _reversed_contact(_contact_sphere_plane),
+    ("sphere", "box"): _contact_sphere_box,
+    ("box", "sphere"): _reversed_contact(_contact_sphere_box),
+    ("sphere", "cylinder"): _contact_sphere_cylinder,
+    ("cylinder", "sphere"): _reversed_contact(_contact_sphere_cylinder),
+    ("sphere", "closed_torus"): _contact_sphere_closed_torus,
+    ("closed_torus", "sphere"): _reversed_contact(_contact_sphere_closed_torus),
+    ("box", "plane"): _contact_box_plane,
+    ("plane", "box"): _reversed_contact(_contact_box_plane),
+    ("box", "box"): _contact_box_box,
+    ("box", "cylinder"): _contact_box_cylinder,
+    ("cylinder", "box"): _reversed_contact(_contact_box_cylinder),
+    ("box", "closed_torus"): _contact_box_closed_torus,
+    ("closed_torus", "box"): _reversed_contact(_contact_box_closed_torus),
+    ("cylinder", "plane"): _contact_cylinder_plane,
+    ("plane", "cylinder"): _reversed_contact(_contact_cylinder_plane),
+    ("closed_torus", "plane"): _contact_closed_torus_plane,
+    ("plane", "closed_torus"): _reversed_contact(_contact_closed_torus_plane),
+    ("cylinder", "cylinder"): _contact_cylinder_cylinder,
+    ("cylinder", "closed_torus"): _contact_cylinder_closed_torus,
+    ("closed_torus", "cylinder"): _reversed_contact(_contact_cylinder_closed_torus),
+    ("closed_torus", "closed_torus"): _contact_closed_torus_closed_torus,
+}
+
+
+def supports_native_contact(body_a, body_b) -> bool:
+    """Returns True if both bodies are parametric primitives with a registered analytical contact handler."""
+    spec_a = getattr(body_a, "primitive_spec", None)
+    spec_b = getattr(body_b, "primitive_spec", None)
+    if spec_a is None or spec_b is None:
+        return False
+    return (spec_a.kind, spec_b.kind) in ANALYTICAL_CONTACT_DISPATCH
+
+
+def evaluate_analytical_contact(body_a, body_b):
+    """Evaluates exact analytical contact manifold (points_glob, normals_glob, depths) for supported primitive pairs."""
+    spec_a = getattr(body_a, "primitive_spec", None)
+    spec_b = getattr(body_b, "primitive_spec", None)
+    if spec_a is None or spec_b is None:
+        raise ValueError("Analytical contact requires parametric primitives on both bodies.")
+    handler = ANALYTICAL_CONTACT_DISPATCH.get((spec_a.kind, spec_b.kind))
+    if handler is None:
+        raise ValueError(
+            f"No analytical contact handler registered for ({spec_a.kind}, {spec_b.kind})."
+        )
+    return handler(body_a, body_b)
+
+
 class ContactPair:
     """ 
     Nonlinear penalty stiffness and linear-ramped damping per solid overlap region.
-    Legacy vertex-search flags are retained for project-file compatibility only.
+    Supports both master CAD-mesh solid intersection and optional analytical Native Geometry mode.
     """
     def __init__(self, name, body_i, body_j, stiffness_ui, exponent, damping_ui, 
                  friction_enabled=False, mu=0.3, slip_tol_ui=10.0, mesh_mode=0,
                  symmetric_contact_search=True, contact_candidate_reduction_enabled=True,
-                 d_max_ui=0.1):
+                 d_max_ui=0.1, use_native_geometry=False):
         self.name = name
         self.body_i = body_i
         self.body_j = body_j
+        self.use_native_geometry = bool(use_native_geometry)
         
         self.exponent = exponent
         

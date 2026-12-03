@@ -30,19 +30,21 @@ If you want to inspect the implementation, modify the solver, or contribute code
 ## Features
 
 - Interactive 3D visualization powered by PyVista and PyVistaQt
-- Rigid-body creation from CAD meshes and procedural primitives
-- Import of URDF models for the robotic systems simulations
-- The Robotics & Inverse Kinematics Workbench provides a complete kinematic and inverse-dynamics workflow for articulated mechanisms
+- Rigid-body creation from CAD meshes and parametric primitives (Box, Sphere, Cylinder / Tube, Prism, Torus, Truncated Cone, Link) plus static infinite Plane colliders
+- Integrated CAD Boolean operations: Unite, Cut Out, and Intersect
+- Import of URDF models for robotic system simulations
+- Robotics & Inverse Kinematics Workbench providing a complete kinematic and inverse-dynamics workflow for articulated mechanisms
 - Mass, center-of-gravity, inertia tensor, and principal-axis calculations
 - Reference frames and body positioning tools
 - Joints including fixed, spherical, revolute, cylindrical, prismatic, and planar joints
 - Forces, torques, actuators, and electric motors
 - Compression springs, torsion springs, and bushings
-- Non-linear springs damper support
+- Non-linear spring-damper support
 - Collision and contact handling with friction options
+- Analytical high-speed collision processing for parametric primitives
 - Spur/helical, internal, and bevel gear constraints
 - Kinematic motion functions for supported joints
-- Import spline path from data file to drive the forces/torque and motion
+- Spline curves imported from CSV/data files to drive forces, torques, and joint motions
 - Multiple numerical solver and integration methods
 - Simulation playback, telemetry, CSV export, and video export
 - Project save/load support using `.mbd` files
@@ -108,12 +110,16 @@ All public Windows packages are published on the [SimPhant Releases page](https:
 - Python 3.11 or newer: Runs the SimPhant source code and supports the current NumPy and SciPy dependency versions.
 - PySide6: Provides the desktop user interface and Qt application framework.
 - PyVista and PyVistaQt: Provide 3D mesh visualization and the Qt-integrated rendering viewport.
+- PyQtGraph: Provides high-speed interactive plotting for telemetry, spline editing, and the robotics workbench.
 - NumPy: Provides array, vector, and matrix operations used throughout the simulation engine.
-- SciPy: Provides scientific algorithms, rotations, numerical utilities, and integration support.
+- SciPy: Provides scientific algorithms, rotations, spatial queries, numerical utilities, and integration support.
+- Numba: Accelerates mathematical, kinematic, and analytical contact kernels using just-in-time compilation.
 - Trimesh: Provides CAD mesh processing, geometry operations, and solid-mesh calculations.
-- Numba: Accelerates selected mathematical and physics calculations using just-in-time compilation.
-
-Additional dependencies may be required depending on the enabled solver, CAD, boolean, and video-export features.
+- Manifold3D (`manifold3d`): Provides fast, exact 3D solid boolean operations and mesh-region contact geometry.
+- Rtree (`rtree`): Provides spatial indexing used by Trimesh for ray and triangle queries.
+- PyCollada (`pycollada`): Enables Trimesh to load COLLADA (`.dae`) visual meshes commonly used in ROS/URDF robot packages.
+- ImageIO and ImageIO-FFmpeg (`imageio`, `imageio-ffmpeg`): Provide WebM and MP4 animation video export.
+- PyInstaller (`pyinstaller`, optional): Packages SimPhant into a standalone Windows executable.
 
 ### Installation
 
@@ -151,11 +157,15 @@ python main.py
 
 When launched from source, SimPhant saves application logs and telemetry CSV exports in the current project folder or in a user-defined working directory, if one is set.
 
-If you change the Qt Designer form, regenerate [ui_main_window.py](./ui_main_window.py) from [main_window.ui](./main_window.ui) before launching the application again.
+If you change the Qt Designer form, regenerate [ui_main_window.py](./ui_main_window.py) from [main_window.ui](./main_window.ui) before launching the application again:
+
+```bash
+pyside6-uic main_window.ui -o ui_main_window.py
+```
 
 ## Usage
 
-For full usage guidance, see the [SimPhant documentation website](https://valeriy-sh79.github.io/simphant-docs/). The guides cover importing CAD models, creating primitives, defining reference frames and constraints, configuring solver settings, running simulations, reviewing telemetry, and exporting results. The bundled [Examples](./Examples/) directory provides reference models that users can open immediately after installation.
+For full usage guidance, see the [SimPhant documentation website](https://valeriy-sh79.github.io/simphant-docs/). The guides cover importing CAD and URDF models, creating primitives and boolean solids, defining reference frames and constraints, configuring solver settings, running simulations, reviewing telemetry, and exporting results. The bundled [Examples](./Examples/) directory provides reference models that users can open immediately after installation.
 
 Suggested starting examples include:
 
@@ -164,6 +174,7 @@ Suggested starting examples include:
 - `Wheel_Suspension_Kinematic.mbd`
 - `Helical_Gear_Pair.mbd`
 - `Universal_Cardan_Joint_Aligned.mbd`
+- `Robotic_Arm_abb_irb1600_PGS3.mbd`
 
 ## Project Files
 
@@ -171,17 +182,17 @@ SimPhant project states are stored as `.mbd` files. The public [Examples](./Exam
 
 ## Development
 
-The main application controller is located in `main.py`. Supporting modules contain the rigid-body model, mathematical kernels, solver, integrators, geometry generators, forces, joints, springs, contacts, gears, project management, and telemetry functionality.
+The main application controller is located in `main.py`. Supporting modules contain the rigid-body model, mathematical kernels, solver, integrators, parametric primitive generators, URDF importer, robotics and inverse-kinematics workbench, spline engine, forces, joints, springs, contacts, gears, project management, and telemetry functionality.
 
-The Qt Designer source is `main_window.ui`. The generated `ui_main_window.py` file should be regenerated from the `.ui` file when the interface changes.
+The Qt Designer source is `main_window.ui`. Regenerate `ui_main_window.py` from `main_window.ui` with `pyside6-uic main_window.ui -o ui_main_window.py` whenever the interface changes.
 
-Run the contact geometry and solver regressions from the repository root:
+Run the automated test suite (contact geometry, analytical primitive collisions, parametric rebuilds, and solver regressions) from the repository root:
 
 ```bash
-python -m unittest discover -s tests -p test_contact_regions.py -v
+python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-These include mesh-refinement invariance, separate regions, crossing edges, picometer-scale overlaps, annular and torus contacts, force/moment balance, damping, bounded trial recovery, and a tightly integrated ball-impact check of peak force, impulse, energy, and deferred telemetry. The complete saved Newton's Cradle (3 s) and tilted-torus (0.5 s) models are also solved and postprocessed. Tests read the example archives without modifying them.
+These tests cover mesh-refinement invariance, separate regions, crossing edges, picometer-scale overlaps, annular and torus contacts, analytical primitive and infinite-plane collisions, parametric primitive rebuilds and `.mbd` round-trips, force/moment balance, damping, bounded trial recovery, and a tightly integrated ball-impact check of peak force, impulse, energy, and deferred telemetry. Complete saved models such as Newton's Cradle (3 s) and the tilted torus (0.5 s) are also solved and postprocessed. Tests read the example archives without modifying them.
 
 ## Documentation
 

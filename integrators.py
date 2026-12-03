@@ -182,15 +182,21 @@ class SciPyIntegrator(IntegratorStrategy):
         self.atol = atol
         self.max_step = max_step
 
-    def _solve_contact_steps(self, dynamics_func, t_span, initial_state, sample_times):
+    def _solve_contact_steps(self, dynamics_func, t_span, initial_state, sample_times, owner=None):
         methods = {'RK23': RK23, 'RK45': RK45, 'DOP853': DOP853,
                    'Radau': Radau, 'BDF': BDF, 'LSODA': LSODA}
         solver_type = methods[self.method]
         explicit_rk = self.method in ('RK23', 'RK45', 'DOP853')
+        has_tunnel_guard = (
+            owner is not None
+            and callable(getattr(owner, 'evaluate_swept_tunnel_guard', None))
+            and callable(getattr(owner, 'snapshot_contact_step_state', None))
+        )
         profile = self.step_profile = {
             'accepted_steps': 0, 'rejected_steps': 0 if explicit_rk else None,
             'rejected_rhs_calls': 0 if explicit_rk else None,
             'geometry_retries': 0, 'geometry_failed_wall_time': 0.0,
+            'tunnel_guard_checks': 0, 'tunnel_guard_retries': 0, 'tunnel_guard_time': 0.0,
             'rhs_calls': 0, 'rhs_time': 0.0, 'dense_output_time': 0.0,
             'dense_output_calls': 0, 'dense_output_unused': 0,
             'min_accepted_step': None, 'max_accepted_step': 0.0,
@@ -218,6 +224,8 @@ class SciPyIntegrator(IntegratorStrategy):
         accepted_time = start
         accepted_state = np.asarray(initial_state).copy()
         step_limit = self.max_step
+        tunnel_step_cap = None
+        tunnel_retries = 0
         retries = 0
         self.contact_retries = 0
         last_rhs_time = start
@@ -246,11 +254,15 @@ class SciPyIntegrator(IntegratorStrategy):
             step_started = perf_counter()
             rhs_before = profile['rhs_calls']
             cap_active = step_limit < self.max_step
+            effective_max_step = step_limit if tunnel_step_cap is None else min(step_limit, tunnel_step_cap)
+            regions_before, gear_lambdas_before = (
+                owner.snapshot_contact_step_state() if has_tunnel_guard else (None, None)
+            )
             try:
                 if engine is None:
                     phase = 'initialization'
                     engine = solver_type(evaluate, accepted_time, accepted_state.copy(), end,
-                                         rtol=self.rtol, atol=self.atol, max_step=step_limit,
+                                         rtol=self.rtol, atol=self.atol, max_step=effective_max_step,
                                          first_step=first_step)
                 phase = 'step'
                 message = engine.step()
@@ -287,6 +299,24 @@ class SciPyIntegrator(IntegratorStrategy):
                 first_step = min(step_limit, end - accepted_time)
                 continue
 
+            keep_proximity_cap = False
+            if has_tunnel_guard:
+                guard_started = perf_counter()
+                suggested_cap, keep_proximity_cap = owner.evaluate_swept_tunnel_guard(
+                    accepted_time, accepted_state, engine.t, engine.y, regions_before
+                )
+                profile['tunnel_guard_time'] += perf_counter() - guard_started
+                profile['tunnel_guard_checks'] += 1
+                minimum_step = 32 * abs(np.spacing(max(abs(accepted_time), abs(end))))
+                if suggested_cap is not None and suggested_cap > minimum_step and tunnel_retries < 16:
+                    tunnel_retries += 1
+                    profile['tunnel_guard_retries'] += 1
+                    tunnel_step_cap = suggested_cap if tunnel_step_cap is None else min(tunnel_step_cap, suggested_cap)
+                    owner.restore_contact_step_state(accepted_state, gear_lambdas_before)
+                    engine = None
+                    first_step = min(step_limit, tunnel_step_cap, end - accepted_time)
+                    continue
+
             phase = 'dense_output'
             dense_started = perf_counter()
             interpolant = engine.dense_output()
@@ -319,6 +349,14 @@ class SciPyIntegrator(IntegratorStrategy):
             accepted_time = engine.t
             accepted_state = engine.y.copy()
             retries = 0
+            tunnel_retries = 0
+            if tunnel_step_cap is not None and not keep_proximity_cap:
+                tunnel_step_cap = None
+                if self.method == 'LSODA':
+                    engine = None
+                    first_step = None
+                elif engine is not None:
+                    engine.max_step = step_limit
         return history
 
     def solve(self, dynamics_func, t_span, Y0, t_eval, progress_callback=None):
@@ -353,7 +391,7 @@ class SciPyIntegrator(IntegratorStrategy):
         
         owner = getattr(dynamics_func, '__self__', None)
         if getattr(owner, 'contact_pairs', None):
-            history = self._solve_contact_steps(tracked_dynamics, t_span, Y0, t_eval)
+            history = self._solve_contact_steps(tracked_dynamics, t_span, Y0, t_eval, owner=owner)
             if progress_callback:
                 progress_callback(100)
             return history
