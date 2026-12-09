@@ -60,6 +60,8 @@ SimPhant is under active development. APIs, user-interface details, simulation f
 
 The source code is publicly available so users and contributors can inspect, use, modify, and share the software under the terms of the project license.
 
+The latest release announcements are published on the [SimPhant LinkedIn](https://www.linkedin.com/company/simphant) page.
+
 ## Choose Your Edition
 
 SimPhant is available in two forms:
@@ -203,15 +205,17 @@ User documentation is maintained in a separate Docusaurus repository:
 
 The documentation site contains the user guide, feature notes, and multilingual documentation content for English, Russian, and Ukrainian users.
 
+## Updates
+
+Follow SimPhant's LinkedIn page for release announcements, new solver features, modeling tutorials, and benchmark demonstrations:
+
+- Public page: [LinkedIn](https://www.linkedin.com/company/simphant)
+
 ## Discussions
 
 Feel free to join Discussions as a place to connect with other members of our community, ask questions and share ideas!
 
 [SimPhant Discussions](https://github.com/valeriy-sh79/SimPhant/discussions)
-
-## Support
-
-Please use the [SimPhant issue tracker](https://github.com/valeriy-sh79/SimPhant/issues) for bug reports, installation problems, and feature requests. When reporting a problem, include the SimPhant version, operating system, reproduction steps, and any traceback or screenshots that help explain the issue.
 
 ## Contributing
 
@@ -224,9 +228,7 @@ Contributions are welcome through GitHub pull requests.
 
 Documentation fixes can be submitted through the [simphant-docs repository](https://github.com/valeriy-sh79/simphant-docs) in the same way.
 
-## Author
+## Support
 
-Valeriy Shapovalov
+Please use the [SimPhant issue tracker](https://github.com/valeriy-sh79/SimPhant/issues) for bug reports, installation problems, and feature requests. When reporting a problem, include the SimPhant version, operating system, reproduction steps, and any traceback or screenshots that help explain the issue.
 
-- GitHub: [valeriy-sh79](https://github.com/valeriy-sh79)
-- LinkedIn: [Valeriy Shapovalov](https://www.linkedin.com/in/valeriy-shapovalov-9762a098/)
