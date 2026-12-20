@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.12.0
+#  Version: 2026.12.1
 #  Module: math_kernels.py
 #  Description:
 #      Provides optimized mathematical kernels for multibody dynamics simulations, including
@@ -233,23 +233,107 @@ def assemble_gear_jacobian_numba(num_gear_eq, num_states_vel, g_b_idx_1, g_b_idx
         
     return Phi_q, gamma_star
 
-# @njit(nopython=True, fastmath=True) # this line was originally here but was changed to the line below to avoid the warning
 @njit(fastmath=True, cache=True)
-def solve_kkt_system_numba(M_diag, Phi_q, Q, gamma_star, epsilon):
-    """ Solves the Schur Complement. M is diagonal, so M^-1 is applied elementwise (no dense solve). """
+def solve_kkt_system_numba(M_diag, Phi_q, Q, gamma_star, epsilon, exact_minimum_norm=True):
+    """
+    Solves the constrained multibody KKT Schur-Complement system with automatic detection
+    of redundant / overconstrained closed kinematic loops:
+      - Full-rank path (standard open-chain & non-redundant mechanisms):
+        Verified in O(m^3/6) via row-equilibrated Cholesky probe; solves `(C + eps*I) lambda = RHS`
+        directly with zero extra overhead.
+      - Redundant / closed-loop path (`rank(Phi_q) < m`, e.g. a biped with both feet fixed to Ground):
+        1) Projects out conflicting null-space drift in row-equilibrated Delassus space (Gauss's
+           Principle of Least Constraint) so tiny `1e-7 kg*m^2` URDF links never mask rank deficiency
+           and `1/epsilon` (`~10^7`) never amplifies sub-millimeter loop mismatch into MN/MNm forces.
+        2) When `exact_minimum_norm=True`, resolves the exact minimum-Euclidean-norm multiplier
+           vector `min ||lambda||_2` satisfying `Phi_q^T lambda = F_c` so parallel limbs share
+           loads evenly and physically. (During intermediate ODE integration steps where only
+           accelerations `M^-1 (Q - F_c)` are needed, `exact_minimum_norm=False` skips Step 2
+           because `Phi_q^T lambda` is already identical.)
+    """
     m, n = Phi_q.shape
+    if m == 0:
+        return np.zeros(0, dtype=np.float64)
+
     Minv = 1.0 / M_diag
-    Minv_Q = Q / M_diag
+    Minv_Q = Q * Minv
     Minv_PhiT = np.ascontiguousarray(Phi_q.T * Minv.reshape((n, 1)))
-    C_matrix = Phi_q @ Minv_PhiT
+    C_raw = Phi_q @ Minv_PhiT
     RHS_lambda = Phi_q @ Minv_Q - gamma_star
-    
-    if epsilon > 0.0:
+
+    inv_d = np.empty(m, dtype=np.float64)
+    for i in range(m):
+        if C_raw[i, i] > 1e-30:
+            inv_d[i] = 1.0 / np.sqrt(C_raw[i, i])
+        else:
+            inv_d[i] = 1.0
+
+    C_norm = np.empty((m, m), dtype=np.float64)
+    for i in range(m):
+        di = inv_d[i]
+        for j in range(m):
+            C_norm[i, j] = 0.5 * (C_raw[i, j] + C_raw[j, i]) * di * inv_d[j]
+
+    rank_tol = 1e-8
+    is_full_rank = (m <= n)
+    if is_full_rank:
+        C_probe = C_norm.copy()
         for i in range(m):
-            C_matrix[i, i] += epsilon
-            
-    lambdas = np.linalg.solve(C_matrix, RHS_lambda)
-    return lambdas
+            C_probe[i, i] -= rank_tol
+        for j in range(m):
+            s = C_probe[j, j]
+            for k in range(j):
+                s -= C_probe[j, k] * C_probe[j, k]
+            if s <= 0.0:
+                is_full_rank = False
+                break
+            diag_val = np.sqrt(s)
+            inv_diag = 1.0 / diag_val
+            C_probe[j, j] = diag_val
+            for i in range(j + 1, m):
+                v = C_probe[i, j]
+                for k in range(j):
+                    v -= C_probe[i, k] * C_probe[j, k]
+                C_probe[i, j] = v * inv_diag
+
+    if is_full_rank:
+        if epsilon > 0.0:
+            for i in range(m):
+                C_raw[i, i] += epsilon
+        return np.linalg.solve(C_raw, RHS_lambda)
+
+    # Stage 1: Row-equilibrated truncated spectral solve (Gauss's Principle of Least Constraint)
+    eigs, vecs = np.linalg.eigh(C_norm)
+    rhs_norm = RHS_lambda * inv_d
+    vt_rhs = vecs.T @ rhs_norm
+    scaled = np.zeros(m, dtype=np.float64)
+    reg = epsilon if epsilon > 0.0 else 0.0
+    for i in range(m):
+        if eigs[i] > rank_tol:
+            scaled[i] = vt_rhs[i] / (eigs[i] + reg)
+    lam_part = inv_d * (vecs @ scaled)
+
+    if not exact_minimum_norm:
+        return lam_part
+
+    # Stage 2: Exact minimum-Euclidean-norm multiplier distribution `min ||lambda||_2 s.t. Phi_q^T lambda = F_c`
+    F_c = Phi_q.T @ lam_part
+    G = Phi_q @ Phi_q.T
+    for i in range(m):
+        for j in range(i + 1, m):
+            avg = 0.5 * (G[i, j] + G[j, i])
+            G[i, j] = avg
+            G[j, i] = avg
+
+    g_eigs, g_vecs = np.linalg.eigh(G)
+    g_cut = rank_tol * g_eigs[m - 1] if g_eigs[m - 1] > 0.0 else rank_tol
+    rhs_g = Phi_q @ F_c
+    vt_g = g_vecs.T @ rhs_g
+    scaled_g = np.zeros(m, dtype=np.float64)
+    for i in range(m):
+        if g_eigs[i] > g_cut:
+            scaled_g[i] = vt_g[i] / g_eigs[i]
+    return g_vecs @ scaled_g
 
 
 @njit(fastmath=True, cache=True)
@@ -262,11 +346,14 @@ def apply_contact_manifold_numba(row_pen, row_tar,
                                  stiffness, exponent, damping, d_max,
                                  friction_enabled, mu, slip_tolerance,
                                  Q):
-    """Applies one contact manifold into Q and returns accumulated scalar contact forces."""
+    """Applies one contact manifold into Q and returns accumulated scalar contact forces and weighted CoP sum."""
     total_f_spring = 0.0
     total_f_damp = 0.0
     total_f_normal = 0.0
     total_f_friction = 0.0
+    cop_wx = 0.0
+    cop_wy = 0.0
+    cop_wz = 0.0
 
     for idx in range(depths.shape[0]):
         p_glob = points_glob[idx]
@@ -315,6 +402,9 @@ def apply_contact_manifold_numba(row_pen, row_tar,
         total_f_damp += f_damp
         total_f_normal += f_mag_normal
         total_f_friction += f_mag_friction
+        cop_wx += f_mag_normal * p_glob[0]
+        cop_wy += f_mag_normal * p_glob[1]
+        cop_wz += f_mag_normal * p_glob[2]
 
         if row_pen >= 0:
             for axis in range(3):
@@ -332,7 +422,7 @@ def apply_contact_manifold_numba(row_pen, row_tar,
             for axis in range(3):
                 Q[row_tar + 3 + axis] += t_tar_loc[axis]
 
-    return total_f_spring, total_f_damp, total_f_normal, total_f_friction
+    return total_f_spring, total_f_damp, total_f_normal, total_f_friction, cop_wx, cop_wy, cop_wz
 
 
 # ==========================================
@@ -3211,7 +3301,11 @@ def warm_up_numba_kernels():
     Phi_q = np.array([[1.0, 0.0]], dtype=np.float64)
     Q = np.zeros(2, dtype=np.float64)
     gamma_star = np.zeros(1, dtype=np.float64)
-    solve_kkt_system_numba(M_diag, Phi_q, Q, gamma_star, 1e-7)
+    solve_kkt_system_numba(M_diag, Phi_q, Q, gamma_star, 1e-7, True)
+    Phi_q_red = np.array([[1.0, 0.0], [1.0, 0.0]], dtype=np.float64)
+    gamma_red = np.zeros(2, dtype=np.float64)
+    solve_kkt_system_numba(M_diag, Phi_q_red, Q, gamma_red, 1e-7, True)
+    solve_kkt_system_numba(M_diag, Phi_q_red, Q, gamma_red, 1e-7, False)
 
     contact_Q = np.zeros(12, dtype=np.float64)
     apply_contact_manifold_numba(

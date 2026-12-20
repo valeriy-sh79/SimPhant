@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.12.0
+#  Version: 2026.12.1
 #  Module: unit_solver.py
 #  Description:
 #      The core Multibody Dynamics (MBD) engine that formulates the Augmented DAE matrices, 
@@ -217,6 +217,7 @@ class MBSolver:
         self.lambda_history = None
         self.gear_lambda_history = None
         self.contact_history = None
+        self.contact_cop_history = None
         self.motion_lambda_history = None
         self.diagnostics_ready = False
 
@@ -246,10 +247,15 @@ class MBSolver:
             if m.enabled and m.joint.enabled and m.joint.body_i.enabled and m.joint.body_j.enabled
         ]
         self.num_motion_eq = len(active_motions)
+        for m in self.motions_list:
+            m._unwrapped_q = 0.0
+        for g in self.gear_pairs:
+            g.last_lambda = 0.0
 
         self.lambda_history = np.zeros((actual_frames, self.num_equations))
         self.gear_lambda_history = np.zeros((actual_frames, self.num_gear_eq)) if hasattr(self, 'num_gear_eq') else np.zeros((actual_frames, 0))
         self.contact_history = np.zeros((actual_frames, len(self.contact_pairs), 4))
+        self.contact_cop_history = np.full((actual_frames, len(self.contact_pairs), 3), np.nan)
         self.motion_lambda_history = np.zeros((actual_frames, self.num_motion_eq))
 
         print(f"Extracting Reaction Forces for {actual_frames} recorded frames...")
@@ -260,7 +266,7 @@ class MBSolver:
             Y_frame = self.simulation_history[i]
 
             try:
-                self.evaluate_derivatives(t, Y_frame)
+                self.evaluate_derivatives(t, Y_frame, exact_multipliers=True)
             except Exception:
                 print(f"Post-processing stopped early at frame {i} due to math error.")
                 self.simulation_history = self.simulation_history[:i]
@@ -268,6 +274,7 @@ class MBSolver:
                 self.lambda_history = self.lambda_history[:i]
                 self.gear_lambda_history = self.gear_lambda_history[:i]
                 self.contact_history = self.contact_history[:i]
+                self.contact_cop_history = self.contact_cop_history[:i]
                 self.motion_lambda_history = self.motion_lambda_history[:i]
                 break
 
@@ -279,10 +286,14 @@ class MBSolver:
                 self.motion_lambda_history[i, :] = self.current_motion_lambdas
 
             for idx, cp in enumerate(self.contact_pairs):
+                f_tot = getattr(cp, 'current_F_total', 0.0)
                 self.contact_history[i, idx, 0] = getattr(cp, 'current_F_spring', 0.0)
                 self.contact_history[i, idx, 1] = getattr(cp, 'current_F_damp', 0.0)
-                self.contact_history[i, idx, 2] = getattr(cp, 'current_F_total', 0.0)
+                self.contact_history[i, idx, 2] = f_tot
                 self.contact_history[i, idx, 3] = getattr(cp, 'current_F_friction', 0.0)
+                cop_w = getattr(cp, 'current_cop_weighted', None)
+                if f_tot > 1e-6 and cop_w is not None:
+                    self.contact_cop_history[i, idx, :] = cop_w / f_tot
 
         self.diagnostics_ready = True
         return perf_counter() - post_processing_start
@@ -593,12 +604,13 @@ class MBSolver:
                 spring.capture_baseline()
     
     def initialize_motions(self):
-        """ Calculates the t=0 resting lengths and angles for kinematic drivers. """
+        """ Calculates the t=0 resting lengths and angles for kinematic and PD servo drivers. """
         for motion in self.motions_list:
             if not motion.enabled: continue
             
             joint = motion.joint
             A_i, A_j = joint.body_i.principal_axes, joint.body_j.principal_axes
+            motion._unwrapped_q = 0.0
             
             if motion.trans_rot.value == 1: # Rotational
                 v_glob_i = A_i @ joint.local_axis_i
@@ -620,6 +632,45 @@ class MBSolver:
                 v_glob_i = A_i @ joint.local_axis_i
                 
                 motion.initial_dist = np.dot(d, v_glob_i)
+
+    def _measure_motion_joint_state(self, motion):
+        """
+        Measures current relative joint displacement `delta_q` (with continuous multi-turn
+        unwrapping for rotational joints) and relative joint velocity `q_dot` in SI units.
+        Returns `(delta_q, q_dot, v_glob_i, s_i_glob, s_j_glob, d_vec)`.
+        """
+        joint = motion.joint
+        body_i, body_j = joint.body_i, joint.body_j
+        A_i, A_j = body_i.principal_axes, body_j.principal_axes
+        w_glob_i, w_glob_j = A_i @ body_i.angular_velocity, A_j @ body_j.angular_velocity
+        v_glob_i = A_i @ joint.local_axis_i
+
+        if motion.trans_rot.value == 1:  # Rotational (rad, rad/s)
+            q_dot = float(np.dot(w_glob_j - w_glob_i, v_glob_i))
+            ref_i_glob, ref_j_glob = A_i @ joint.local_a_i, A_j @ joint.local_a_j
+            y_axis = np.cross(v_glob_i, ref_i_glob)
+            proj_j = ref_j_glob - np.dot(ref_j_glob, v_glob_i) * v_glob_i
+            nrm = np.linalg.norm(proj_j)
+            if nrm > 1e-8:
+                proj_j = proj_j / nrm
+            theta_curr = float(np.arctan2(np.dot(y_axis, proj_j), np.dot(ref_i_glob, proj_j)))
+
+            delta_raw = ((theta_curr - getattr(motion, 'initial_angle', 0.0) + np.pi) % (2.0 * np.pi)) - np.pi
+            prev_u = float(getattr(motion, '_unwrapped_q', 0.0))
+            turns = np.round((prev_u - delta_raw) / (2.0 * np.pi))
+            delta_q = float(delta_raw + turns * (2.0 * np.pi))
+            if abs(delta_q - prev_u) < 0.75 * np.pi:
+                motion._unwrapped_q = delta_q
+            return delta_q, q_dot, v_glob_i, None, None, None
+
+        # Translational (m, m/s)
+        s_i_glob, s_j_glob = A_i @ joint.local_pos_i, A_j @ joint.local_pos_j
+        d_vec = (body_j.cog + s_j_glob) - (body_i.cog + s_i_glob)
+        delta_q = float(np.dot(d_vec, v_glob_i) - getattr(motion, 'initial_dist', 0.0))
+        d_dot = body_j.velocity + np.cross(w_glob_j, s_j_glob) - body_i.velocity - np.cross(w_glob_i, s_i_glob)
+        v_dot_i = np.cross(w_glob_i, v_glob_i)
+        q_dot = float(np.dot(d_dot, v_glob_i) + np.dot(d_vec, v_dot_i))
+        return delta_q, q_dot, v_glob_i, s_i_glob, s_j_glob, d_vec
                     
     def build_mass_diagonal(self):
         """ Diagonal of the constant 6N x 6N Mass Matrix: [m, m, m, Jxx, Jyy, Jzz] per body (Evaluated ONCE). """
@@ -914,6 +965,50 @@ class MBSolver:
                 if row_j is not None:
                     Q[row_j : row_j+3] += load.F_j
                     Q[row_j+3 : row_j+6] += load.M_j
+
+        # 4. Apply Compliant Joint PD Servo Actuators (& Mechanical Stroke End-Stops)
+        for motion in self.motions_list:
+            if (
+                not motion.enabled
+                or not getattr(motion, 'is_pd_servo', False)
+                or not motion.joint.enabled
+                or not motion.joint.body_i.enabled
+                or not motion.joint.body_j.enabled
+            ):
+                continue
+
+            joint = motion.joint
+            if joint.body_i.is_ground and joint.body_j.is_ground:
+                continue
+
+            idx_i = self.body_index_map.get(joint.body_i.name)
+            idx_j = self.body_index_map.get(joint.body_j.name)
+            row_i = idx_i * 6 if idx_i is not None else None
+            row_j = idx_j * 6 if idx_j is not None else None
+
+            delta_q, q_dot, v_glob_i, s_i_glob, s_j_glob, d_vec = self._measure_motion_joint_state(motion)
+            tau_motor, tau_stop, q_target = motion.evaluate_pd_servo(t, delta_q, q_dot)
+            tau_total = tau_motor + tau_stop
+
+            motion.last_servo_effort = tau_motor
+            motion.last_stop_effort = tau_stop
+            motion.last_actual_q = delta_q
+            motion.last_actual_qd = q_dot
+            motion.last_target_q = q_target
+
+            A_i, A_j = joint.body_i.principal_axes, joint.body_j.principal_axes
+            if motion.trans_rot.value == 1:  # Rotational torque along joint axis
+                if row_i is not None:
+                    Q[row_i+3 : row_i+6] -= tau_total * joint.local_axis_i
+                if row_j is not None:
+                    Q[row_j+3 : row_j+6] += tau_total * (A_j.T @ v_glob_i)
+            else:  # Translational force along joint axis (exact virtual-work conjugate)
+                if row_i is not None:
+                    Q[row_i : row_i+3] -= tau_total * v_glob_i
+                    Q[row_i+3 : row_i+6] += tau_total * (A_i.T @ np.cross(v_glob_i, d_vec + s_i_glob))
+                if row_j is not None:
+                    Q[row_j : row_j+3] += tau_total * v_glob_i
+                    Q[row_j+3 : row_j+6] += tau_total * (A_j.T @ np.cross(s_j_glob, v_glob_i))
                     
         return Q
 
@@ -929,7 +1024,7 @@ class MBSolver:
 
         w_pen_glob = pen.principal_axes @ pen.angular_velocity
         w_tar_glob = tar.principal_axes @ tar.angular_velocity
-        f_spring, f_damp, f_total, f_friction = apply_contact_manifold_numba(
+        f_spring, f_damp, f_total, f_friction, cop_wx, cop_wy, cop_wz = apply_contact_manifold_numba(
             row_pen,
             row_tar,
             pen.cog,
@@ -957,6 +1052,9 @@ class MBSolver:
         cp.current_F_damp += f_damp
         cp.current_F_total += f_total
         cp.current_F_friction += f_friction
+        cp.current_cop_weighted[0] += cop_wx
+        cp.current_cop_weighted[1] += cop_wy
+        cp.current_cop_weighted[2] += cop_wz
 
     def get_quaternion_derivative_local(self, w_loc, q):
         """ 
@@ -974,7 +1072,7 @@ class MBSolver:
         
         return np.array([dqx, dqy, dqz, dqw])
 
-    def evaluate_derivatives(self, t, Y):
+    def evaluate_derivatives(self, t, Y, exact_multipliers=False):
         """ Calculates dY/dt = [ Position_Derivatives, Accelerations ] """
         
         # --- Instantly break the integration loop if the user clicked Abort! ---
@@ -992,6 +1090,7 @@ class MBSolver:
             cp.current_F_damp = 0.0
             cp.current_F_total = 0.0
             cp.current_F_friction = 0.0
+            cp.current_cop_weighted = np.zeros(3)
 
         if not hasattr(self, 'last_collision_print_time'):
             self.last_collision_print_time = -1.0 
@@ -1041,10 +1140,16 @@ class MBSolver:
         # ==========================================
         # --- PREPARE EQUATION COUNTS ---
         # ==========================================
-        active_motions = [m for m in self.motions_list if m.enabled and m.joint.enabled and m.joint.body_i.enabled and m.joint.body_j.enabled]
+        active_motions = [
+            m for m in self.motions_list
+            if m.enabled and m.joint.enabled and m.joint.body_i.enabled and m.joint.body_j.enabled
+        ]
+        kinematic_motions = [m for m in active_motions if not getattr(m, 'is_pd_servo', False)]
         self.num_motion_eq = len(active_motions)
+        num_kin_mot_eq = len(kinematic_motions)
         
-        num_total_eq = self.num_equations + self.num_gear_eq + self.num_motion_eq
+        num_total_eq = self.num_equations + self.num_gear_eq + num_kin_mot_eq
+        self.current_motion_lambdas = np.zeros(self.num_motion_eq)
         
         if num_total_eq > 0:
             pos, rot, vel, ang = self.pack_dynamic_states()
@@ -1077,11 +1182,11 @@ class MBSolver:
             # ==========================================
             # 3. PHASE 4 - KINEMATIC MOTIONS INJECTION
             # ==========================================
-            if self.num_motion_eq > 0:
-                Phi_q_mot = np.zeros((self.num_motion_eq, self.N_vel))
-                gamma_star_mot = np.zeros(self.num_motion_eq)
+            if num_kin_mot_eq > 0:
+                Phi_q_mot = np.zeros((num_kin_mot_eq, self.N_vel))
+                gamma_star_mot = np.zeros(num_kin_mot_eq)
                 
-                for k, motion in enumerate(active_motions):
+                for k, motion in enumerate(kinematic_motions):
                     joint = motion.joint
                     f0, df, ddf = motion.get_kinematics(t)
                     
@@ -1112,18 +1217,10 @@ class MBSolver:
                         w_rel = w_glob_j - w_glob_i
                         v_dot_i = np.cross(w_glob_i, v_glob_i)
                         
-                        phi_dot_kin = np.dot(w_rel, v_glob_i)
+                        delta_q, phi_dot_kin, _, _, _, _ = self._measure_motion_joint_state(motion)
                         gamma_kin = -np.dot(w_rel, v_dot_i)
                         err_vel = phi_dot_kin - df
-                        
-                        ref_i_glob, ref_j_glob = A_i @ joint.local_a_i, A_j @ joint.local_a_j
-                        y_axis = np.cross(v_glob_i, ref_i_glob)
-                        proj_j = ref_j_glob - np.dot(ref_j_glob, v_glob_i) * v_glob_i
-                        if np.linalg.norm(proj_j) > 1e-8: proj_j /= np.linalg.norm(proj_j)
-                        
-                        theta_curr = np.arctan2(np.dot(y_axis, proj_j), np.dot(ref_i_glob, proj_j))
-                        raw_err = (theta_curr - getattr(motion, 'initial_angle', 0.0)) - f0
-                        err_pos = (raw_err + np.pi) % (2 * np.pi) - np.pi
+                        err_pos = delta_q - f0
                         
                         gamma_star_mot[k] = ddf + gamma_kin - (2.0 * self.alpha * err_vel) - ((b_beta**2) * err_pos)
                         
@@ -1162,8 +1259,9 @@ class MBSolver:
             # ==========================================
             # 5. SOLVE KKT SYSTEM
             # ==========================================
+            need_exact_norm = bool(exact_multipliers or self.num_gear_eq > 0)
             try:
-                lambdas = solve_kkt_system_numba(self.M_diag, Phi_q, Q, gamma_star, self.epsilon)
+                lambdas = solve_kkt_system_numba(self.M_diag, Phi_q, Q, gamma_star, self.epsilon, need_exact_norm)
             except np.linalg.LinAlgError:
                 Minv_Q = Q / self.M_diag
                 Minv_PhiT = Phi_q.T * (1.0 / self.M_diag)[:, None]
@@ -1185,10 +1283,17 @@ class MBSolver:
                 for k, gear in enumerate(active_gears):
                     gear.last_lambda = gear_lambdas[k]
             
-            # --- Store the Motion Forces for the CSV! ---
+            # --- Store Motion / PD Servo Actuator Efforts in exact `active_motions` order ---
             if self.num_motion_eq > 0:
                 start_idx = self.num_equations + self.num_gear_eq
-                self.current_motion_lambdas = lambdas[start_idx : start_idx + self.num_motion_eq]
+                kin_lambdas = lambdas[start_idx : start_idx + num_kin_mot_eq]
+                k_kin = 0
+                for m_idx, motion in enumerate(active_motions):
+                    if getattr(motion, 'is_pd_servo', False):
+                        self.current_motion_lambdas[m_idx] = getattr(motion, 'last_servo_effort', 0.0)
+                    else:
+                        self.current_motion_lambdas[m_idx] = kin_lambdas[k_kin]
+                        k_kin += 1
             
             constraint_forces = Phi_q.T @ lambdas
             RHS_accel = Q - constraint_forces
@@ -1197,6 +1302,9 @@ class MBSolver:
         else:
             self.current_lambdas = np.zeros(0)
             self.current_gear_lambdas = np.zeros(0)
+            if self.num_motion_eq > 0:
+                for m_idx, motion in enumerate(active_motions):
+                    self.current_motion_lambdas[m_idx] = getattr(motion, 'last_servo_effort', 0.0)
             accelerations = Q / self.M_diag
             
         if not np.all(np.isfinite(accelerations)):

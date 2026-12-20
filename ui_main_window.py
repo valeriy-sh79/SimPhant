@@ -66,146 +66,13 @@ class Ui_MainWindow(object):
         self.centralwidget.setEnabled(True)
         self.gridLayout_73 = QGridLayout(self.centralwidget)
         self.gridLayout_73.setObjectName(u"gridLayout_73")
-        self.viewportWidget = QWidget(self.centralwidget)
-        self.viewportWidget.setObjectName(u"viewportWidget")
-        self.viewportWidget.setMinimumSize(QSize(400, 300))
-
-        self.gridLayout_73.addWidget(self.viewportWidget, 1, 0, 1, 1)
-
-        self.frmVPSetting = QFrame(self.centralwidget)
-        self.frmVPSetting.setObjectName(u"frmVPSetting")
-        sizePolicy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        sizePolicy.setHorizontalStretch(0)
-        sizePolicy.setVerticalStretch(0)
-        sizePolicy.setHeightForWidth(self.frmVPSetting.sizePolicy().hasHeightForWidth())
-        self.frmVPSetting.setSizePolicy(sizePolicy)
-        self.frmVPSetting.setMinimumSize(QSize(300, 48))
-        self.frmVPSetting.setMaximumSize(QSize(16777215, 40))
-        self.frmVPSetting.setBaseSize(QSize(0, 20))
-        self.frmVPSetting.setFrameShape(QFrame.Shape.StyledPanel)
-        self.frmVPSetting.setFrameShadow(QFrame.Shadow.Raised)
-        self.horizontalLayout_2 = QHBoxLayout(self.frmVPSetting)
-        self.horizontalLayout_2.setObjectName(u"horizontalLayout_2")
-        self.horizontalSpacer = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-
-        self.horizontalLayout_2.addItem(self.horizontalSpacer)
-
-        self.btnXY_view = QToolButton(self.frmVPSetting)
-        self.btnXY_view.setObjectName(u"btnXY_view")
-        self.btnXY_view.setIconSize(QSize(40, 40))
-        self.btnXY_view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnXY_view.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnXY_view)
-
-        self.btnZY_view = QToolButton(self.frmVPSetting)
-        self.btnZY_view.setObjectName(u"btnZY_view")
-        self.btnZY_view.setIconSize(QSize(40, 40))
-        self.btnZY_view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnZY_view.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnZY_view)
-
-        self.btnXZ_view = QToolButton(self.frmVPSetting)
-        self.btnXZ_view.setObjectName(u"btnXZ_view")
-        self.btnXZ_view.setIconSize(QSize(40, 40))
-        self.btnXZ_view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnXZ_view.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnXZ_view)
-
-        self.btnEdges = QToolButton(self.frmVPSetting)
-        self.btnEdges.setObjectName(u"btnEdges")
-        self.btnEdges.setIconSize(QSize(40, 40))
-        self.btnEdges.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnEdges.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnEdges)
-
-        self.btnGrid = QToolButton(self.frmVPSetting)
-        self.btnGrid.setObjectName(u"btnGrid")
-        self.btnGrid.setIconSize(QSize(40, 40))
-        self.btnGrid.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnGrid.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnGrid)
-
-        self.btnHideAllExceptSelected = QToolButton(self.frmVPSetting)
-        self.btnHideAllExceptSelected.setObjectName(u"btnHideAllExceptSelected")
-        self.btnHideAllExceptSelected.setIconSize(QSize(40, 40))
-        self.btnHideAllExceptSelected.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnHideAllExceptSelected.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnHideAllExceptSelected)
-
-        self.btnUnhideAll = QToolButton(self.frmVPSetting)
-        self.btnUnhideAll.setObjectName(u"btnUnhideAll")
-        self.btnUnhideAll.setIconSize(QSize(40, 40))
-        self.btnUnhideAll.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnUnhideAll.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnUnhideAll)
-
-        self.btnBackgroundTheme = QToolButton(self.frmVPSetting)
-        self.btnBackgroundTheme.setObjectName(u"btnBackgroundTheme")
-        self.btnBackgroundTheme.setIconSize(QSize(40, 40))
-        self.btnBackgroundTheme.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnBackgroundTheme.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnBackgroundTheme)
-
-        self.btnUnselectAll = QToolButton(self.frmVPSetting)
-        self.btnUnselectAll.setObjectName(u"btnUnselectAll")
-        self.btnUnselectAll.setIconSize(QSize(40, 40))
-        self.btnUnselectAll.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnUnselectAll.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnUnselectAll)
-
-        self.btnHideShowObjects = QToolButton(self.frmVPSetting)
-        self.btnHideShowObjects.setObjectName(u"btnHideShowObjects")
-        self.btnHideShowObjects.setIconSize(QSize(40, 40))
-        self.btnHideShowObjects.setCheckable(True)
-        self.btnHideShowObjects.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnHideShowObjects.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnHideShowObjects)
-
-        self.btnScaleVisuals = QToolButton(self.frmVPSetting)
-        self.btnScaleVisuals.setObjectName(u"btnScaleVisuals")
-        self.btnScaleVisuals.setIconSize(QSize(40, 40))
-        self.btnScaleVisuals.setCheckable(True)
-        self.btnScaleVisuals.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnScaleVisuals.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnScaleVisuals)
-
-        self.btnProjection = QToolButton(self.frmVPSetting)
-        self.btnProjection.setObjectName(u"btnProjection")
-        self.btnProjection.setIconSize(QSize(40, 40))
-        self.btnProjection.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnProjection.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnProjection)
-
-        self.btnFitAll = QToolButton(self.frmVPSetting)
-        self.btnFitAll.setObjectName(u"btnFitAll")
-        self.btnFitAll.setIconSize(QSize(40, 40))
-        self.btnFitAll.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.btnFitAll.setAutoRaise(True)
-
-        self.horizontalLayout_2.addWidget(self.btnFitAll)
-
-
-        self.gridLayout_73.addWidget(self.frmVPSetting, 2, 0, 1, 1)
-
         self.tabWidget = QTabWidget(self.centralwidget)
         self.tabWidget.setObjectName(u"tabWidget")
-        sizePolicy1 = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        sizePolicy1.setHorizontalStretch(0)
-        sizePolicy1.setVerticalStretch(0)
-        sizePolicy1.setHeightForWidth(self.tabWidget.sizePolicy().hasHeightForWidth())
-        self.tabWidget.setSizePolicy(sizePolicy1)
+        sizePolicy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        sizePolicy.setHorizontalStretch(0)
+        sizePolicy.setVerticalStretch(0)
+        sizePolicy.setHeightForWidth(self.tabWidget.sizePolicy().hasHeightForWidth())
+        self.tabWidget.setSizePolicy(sizePolicy)
         self.tabWidget.setMinimumSize(QSize(0, 90))
         self.tabWidget.setMaximumSize(QSize(5000, 100))
         self.tabBodies = QWidget()
@@ -502,6 +369,155 @@ class Ui_MainWindow(object):
         self.tabWidget.addTab(self.tabSimulation, "")
 
         self.gridLayout_73.addWidget(self.tabWidget, 0, 0, 1, 1)
+
+        self.frmVPSetting = QFrame(self.centralwidget)
+        self.frmVPSetting.setObjectName(u"frmVPSetting")
+        sizePolicy1 = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        sizePolicy1.setHorizontalStretch(0)
+        sizePolicy1.setVerticalStretch(0)
+        sizePolicy1.setHeightForWidth(self.frmVPSetting.sizePolicy().hasHeightForWidth())
+        self.frmVPSetting.setSizePolicy(sizePolicy1)
+        self.frmVPSetting.setMinimumSize(QSize(300, 48))
+        self.frmVPSetting.setMaximumSize(QSize(16777215, 40))
+        self.frmVPSetting.setBaseSize(QSize(0, 20))
+        self.frmVPSetting.setFrameShape(QFrame.Shape.StyledPanel)
+        self.frmVPSetting.setFrameShadow(QFrame.Shadow.Raised)
+        self.gridLayout_75 = QGridLayout(self.frmVPSetting)
+        self.gridLayout_75.setObjectName(u"gridLayout_75")
+        self.horizontalSpacer = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+        self.gridLayout_75.addItem(self.horizontalSpacer, 0, 0, 1, 1)
+
+        self.btnRotateY90 = QToolButton(self.frmVPSetting)
+        self.btnRotateY90.setObjectName(u"btnRotateY90")
+        self.btnRotateY90.setIconSize(QSize(40, 40))
+        self.btnRotateY90.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnRotateY90.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnRotateY90, 0, 1, 1, 1)
+
+        self.btnRotateZ180 = QToolButton(self.frmVPSetting)
+        self.btnRotateZ180.setObjectName(u"btnRotateZ180")
+        self.btnRotateZ180.setIconSize(QSize(40, 40))
+        self.btnRotateZ180.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnRotateZ180.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnRotateZ180, 0, 2, 1, 1)
+
+        self.btnXY_view = QToolButton(self.frmVPSetting)
+        self.btnXY_view.setObjectName(u"btnXY_view")
+        self.btnXY_view.setIconSize(QSize(40, 40))
+        self.btnXY_view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnXY_view.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnXY_view, 0, 3, 1, 1)
+
+        self.btnZY_view = QToolButton(self.frmVPSetting)
+        self.btnZY_view.setObjectName(u"btnZY_view")
+        self.btnZY_view.setIconSize(QSize(40, 40))
+        self.btnZY_view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnZY_view.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnZY_view, 0, 4, 1, 1)
+
+        self.btnXZ_view = QToolButton(self.frmVPSetting)
+        self.btnXZ_view.setObjectName(u"btnXZ_view")
+        self.btnXZ_view.setIconSize(QSize(40, 40))
+        self.btnXZ_view.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnXZ_view.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnXZ_view, 0, 5, 1, 1)
+
+        self.btnEdges = QToolButton(self.frmVPSetting)
+        self.btnEdges.setObjectName(u"btnEdges")
+        self.btnEdges.setIconSize(QSize(40, 40))
+        self.btnEdges.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnEdges.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnEdges, 0, 6, 1, 1)
+
+        self.btnGrid = QToolButton(self.frmVPSetting)
+        self.btnGrid.setObjectName(u"btnGrid")
+        self.btnGrid.setIconSize(QSize(40, 40))
+        self.btnGrid.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnGrid.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnGrid, 0, 7, 1, 1)
+
+        self.btnHideAllExceptSelected = QToolButton(self.frmVPSetting)
+        self.btnHideAllExceptSelected.setObjectName(u"btnHideAllExceptSelected")
+        self.btnHideAllExceptSelected.setIconSize(QSize(40, 40))
+        self.btnHideAllExceptSelected.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnHideAllExceptSelected.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnHideAllExceptSelected, 0, 8, 1, 1)
+
+        self.btnUnhideAll = QToolButton(self.frmVPSetting)
+        self.btnUnhideAll.setObjectName(u"btnUnhideAll")
+        self.btnUnhideAll.setIconSize(QSize(40, 40))
+        self.btnUnhideAll.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnUnhideAll.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnUnhideAll, 0, 9, 1, 1)
+
+        self.btnBackgroundTheme = QToolButton(self.frmVPSetting)
+        self.btnBackgroundTheme.setObjectName(u"btnBackgroundTheme")
+        self.btnBackgroundTheme.setIconSize(QSize(40, 40))
+        self.btnBackgroundTheme.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnBackgroundTheme.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnBackgroundTheme, 0, 10, 1, 1)
+
+        self.btnUnselectAll = QToolButton(self.frmVPSetting)
+        self.btnUnselectAll.setObjectName(u"btnUnselectAll")
+        self.btnUnselectAll.setIconSize(QSize(40, 40))
+        self.btnUnselectAll.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnUnselectAll.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnUnselectAll, 0, 11, 1, 1)
+
+        self.btnHideShowObjects = QToolButton(self.frmVPSetting)
+        self.btnHideShowObjects.setObjectName(u"btnHideShowObjects")
+        self.btnHideShowObjects.setIconSize(QSize(40, 40))
+        self.btnHideShowObjects.setCheckable(True)
+        self.btnHideShowObjects.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnHideShowObjects.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnHideShowObjects, 0, 12, 1, 1)
+
+        self.btnScaleVisuals = QToolButton(self.frmVPSetting)
+        self.btnScaleVisuals.setObjectName(u"btnScaleVisuals")
+        self.btnScaleVisuals.setIconSize(QSize(40, 40))
+        self.btnScaleVisuals.setCheckable(True)
+        self.btnScaleVisuals.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnScaleVisuals.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnScaleVisuals, 0, 13, 1, 1)
+
+        self.btnProjection = QToolButton(self.frmVPSetting)
+        self.btnProjection.setObjectName(u"btnProjection")
+        self.btnProjection.setIconSize(QSize(40, 40))
+        self.btnProjection.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnProjection.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnProjection, 0, 14, 1, 1)
+
+        self.btnFitAll = QToolButton(self.frmVPSetting)
+        self.btnFitAll.setObjectName(u"btnFitAll")
+        self.btnFitAll.setIconSize(QSize(40, 40))
+        self.btnFitAll.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.btnFitAll.setAutoRaise(True)
+
+        self.gridLayout_75.addWidget(self.btnFitAll, 0, 15, 1, 1)
+
+
+        self.gridLayout_73.addWidget(self.frmVPSetting, 2, 0, 1, 1)
+
+        self.viewportWidget = QWidget(self.centralwidget)
+        self.viewportWidget.setObjectName(u"viewportWidget")
+        self.viewportWidget.setMinimumSize(QSize(400, 300))
+
+        self.gridLayout_73.addWidget(self.viewportWidget, 1, 0, 1, 1)
 
         MainWindow.setCentralWidget(self.centralwidget)
         self.menubar = QMenuBar(MainWindow)
@@ -1647,7 +1663,7 @@ class Ui_MainWindow(object):
 
         self.verticalLayout_30.addWidget(self.grbSolverSetting)
 
-        self.verticalSpacer_2 = QSpacerItem(20, 170, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
+        self.verticalSpacer_2 = QSpacerItem(148, 15, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
 
         self.verticalLayout_30.addItem(self.verticalSpacer_2)
 
@@ -1738,6 +1754,17 @@ class Ui_MainWindow(object):
         self.lblAnimationTime.setObjectName(u"lblAnimationTime")
 
         self.verticalLayout_8.addWidget(self.lblAnimationTime)
+
+        self.hslAnimSlider = QSlider(self.grbAnimation)
+        self.hslAnimSlider.setObjectName(u"hslAnimSlider")
+        self.hslAnimSlider.setMinimum(0)
+        self.hslAnimSlider.setMaximum(1000)
+        self.hslAnimSlider.setSingleStep(5)
+        self.hslAnimSlider.setPageStep(5)
+        self.hslAnimSlider.setValue(0)
+        self.hslAnimSlider.setOrientation(Qt.Orientation.Horizontal)
+
+        self.verticalLayout_8.addWidget(self.hslAnimSlider)
 
         self.gridLayout_56 = QGridLayout()
         self.gridLayout_56.setObjectName(u"gridLayout_56")
@@ -3539,6 +3566,95 @@ class Ui_MainWindow(object):
 
         self.verticalLayout_37.addLayout(self.gridLayout_60)
 
+        self.gridLayout_48 = QGridLayout()
+        self.gridLayout_48.setObjectName(u"gridLayout_48")
+        self.rbnKinematicLock = QRadioButton(self.grbForcesTorques_2)
+        self.rbnKinematicLock.setObjectName(u"rbnKinematicLock")
+        self.rbnKinematicLock.setChecked(True)
+
+        self.gridLayout_48.addWidget(self.rbnKinematicLock, 0, 0, 1, 1)
+
+        self.rbnPD_Servo = QRadioButton(self.grbForcesTorques_2)
+        self.rbnPD_Servo.setObjectName(u"rbnPD_Servo")
+
+        self.gridLayout_48.addWidget(self.rbnPD_Servo, 0, 1, 1, 1)
+
+
+        self.verticalLayout_37.addLayout(self.gridLayout_48)
+
+        self.line_22 = QFrame(self.grbForcesTorques_2)
+        self.line_22.setObjectName(u"line_22")
+        self.line_22.setFrameShape(QFrame.Shape.HLine)
+        self.line_22.setFrameShadow(QFrame.Shadow.Sunken)
+
+        self.verticalLayout_37.addWidget(self.line_22)
+
+        self.frmPD_Servo = QFrame(self.grbForcesTorques_2)
+        self.frmPD_Servo.setObjectName(u"frmPD_Servo")
+        self.frmPD_Servo.setEnabled(False)
+        self.frmPD_Servo.setFrameShape(QFrame.Shape.StyledPanel)
+        self.frmPD_Servo.setFrameShadow(QFrame.Shadow.Raised)
+        self.gridLayout_59 = QGridLayout(self.frmPD_Servo)
+        self.gridLayout_59.setObjectName(u"gridLayout_59")
+        self.lbl_Kp = QLabel(self.frmPD_Servo)
+        self.lbl_Kp.setObjectName(u"lbl_Kp")
+
+        self.gridLayout_59.addWidget(self.lbl_Kp, 0, 0, 1, 1)
+
+        self.Edit_Kp = QLineEdit(self.frmPD_Servo)
+        self.Edit_Kp.setObjectName(u"Edit_Kp")
+
+        self.gridLayout_59.addWidget(self.Edit_Kp, 0, 1, 1, 1)
+
+        self.lbl_Kd = QLabel(self.frmPD_Servo)
+        self.lbl_Kd.setObjectName(u"lbl_Kd")
+
+        self.gridLayout_59.addWidget(self.lbl_Kd, 1, 0, 1, 1)
+
+        self.Edit_Kd = QLineEdit(self.frmPD_Servo)
+        self.Edit_Kd.setObjectName(u"Edit_Kd")
+
+        self.gridLayout_59.addWidget(self.Edit_Kd, 1, 1, 1, 1)
+
+        self.lbl_Torque_Limit = QLabel(self.frmPD_Servo)
+        self.lbl_Torque_Limit.setObjectName(u"lbl_Torque_Limit")
+
+        self.gridLayout_59.addWidget(self.lbl_Torque_Limit, 2, 0, 1, 1)
+
+        self.Edit_Torque_Limit = QLineEdit(self.frmPD_Servo)
+        self.Edit_Torque_Limit.setObjectName(u"Edit_Torque_Limit")
+
+        self.gridLayout_59.addWidget(self.Edit_Torque_Limit, 2, 1, 1, 1)
+
+        self.lbl_Max_Angle = QLabel(self.frmPD_Servo)
+        self.lbl_Max_Angle.setObjectName(u"lbl_Max_Angle")
+
+        self.gridLayout_59.addWidget(self.lbl_Max_Angle, 3, 0, 1, 1)
+
+        self.Edit_Max_Angle = QLineEdit(self.frmPD_Servo)
+        self.Edit_Max_Angle.setObjectName(u"Edit_Max_Angle")
+
+        self.gridLayout_59.addWidget(self.Edit_Max_Angle, 3, 1, 1, 1)
+
+        self.lbl_Min_Angle = QLabel(self.frmPD_Servo)
+        self.lbl_Min_Angle.setObjectName(u"lbl_Min_Angle")
+
+        self.gridLayout_59.addWidget(self.lbl_Min_Angle, 4, 0, 1, 1)
+
+        self.Edit_Min_Angle = QLineEdit(self.frmPD_Servo)
+        self.Edit_Min_Angle.setObjectName(u"Edit_Min_Angle")
+
+        self.gridLayout_59.addWidget(self.Edit_Min_Angle, 4, 1, 1, 1)
+
+        self.chkPosLimitsOn = QCheckBox(self.frmPD_Servo)
+        self.chkPosLimitsOn.setObjectName(u"chkPosLimitsOn")
+        self.chkPosLimitsOn.setChecked(True)
+
+        self.gridLayout_59.addWidget(self.chkPosLimitsOn, 5, 0, 1, 2)
+
+
+        self.verticalLayout_37.addWidget(self.frmPD_Servo)
+
 
         self.verticalLayout_38.addWidget(self.grbForcesTorques_2)
 
@@ -3798,58 +3914,6 @@ class Ui_MainWindow(object):
         self.actionCheck_for_updates.setText(QCoreApplication.translate("MainWindow", u"Check for updates", None))
         self.actionShow_TreeHierarchy.setText(QCoreApplication.translate("MainWindow", u"Show TreeHierarchy", None))
 #if QT_CONFIG(tooltip)
-        self.btnXY_view.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>XY View</p></body></html>", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnXY_view.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnZY_view.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>ZY View</p></body></html>", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnZY_view.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnXZ_view.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>XZ View</p></body></html>", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnXZ_view.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnEdges.setToolTip(QCoreApplication.translate("MainWindow", u"Display / hide 3D Body edges", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnEdges.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnGrid.setToolTip(QCoreApplication.translate("MainWindow", u"Display / hide Grid", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnGrid.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnHideAllExceptSelected.setToolTip(QCoreApplication.translate("MainWindow", u"Hide all objects except selected Body", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnHideAllExceptSelected.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnUnhideAll.setToolTip(QCoreApplication.translate("MainWindow", u"Unhide All objects in the Viewport", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnUnhideAll.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnBackgroundTheme.setToolTip(QCoreApplication.translate("MainWindow", u"Toggle bright / dark background in the Viewport", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnBackgroundTheme.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnUnselectAll.setToolTip(QCoreApplication.translate("MainWindow", u"Unselect All objects", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnUnselectAll.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnHideShowObjects.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Hide visuals for Reference Frames, Joints, Forces and Torques</p></body></html>", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnHideShowObjects.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnScaleVisuals.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Freeze the actual size of the visuals for Reference Frames, Joints, Forces and Torques</p></body></html>", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnScaleVisuals.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnProjection.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Toggle the 3D Viewport between Perspective and Orthographic (Parallel) projection</p></body></html>", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnProjection.setText("")
-#if QT_CONFIG(tooltip)
-        self.btnFitAll.setToolTip(QCoreApplication.translate("MainWindow", u"Fit All object in the current view", None))
-#endif // QT_CONFIG(tooltip)
-        self.btnFitAll.setText("")
-#if QT_CONFIG(tooltip)
         self.btnBody.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Open Body Properties panel</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
         self.btnBody.setText(QCoreApplication.translate("MainWindow", u"Body", None))
@@ -4002,6 +4066,66 @@ class Ui_MainWindow(object):
 #endif // QT_CONFIG(tooltip)
         self.btnExportCSV.setText(QCoreApplication.translate("MainWindow", u"Export CSV", None))
         self.tabWidget.setTabText(self.tabWidget.indexOf(self.tabSimulation), QCoreApplication.translate("MainWindow", u"Simulation", None))
+#if QT_CONFIG(tooltip)
+        self.btnRotateY90.setToolTip(QCoreApplication.translate("MainWindow", u"Rotate screen view 90\u00b0 around Y-axis", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnRotateY90.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnRotateZ180.setToolTip(QCoreApplication.translate("MainWindow", u"Rotate screen view 180\u00b0 around Z-axis", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnRotateZ180.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnXY_view.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>XY View</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnXY_view.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnZY_view.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>ZY View</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnZY_view.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnXZ_view.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>XZ View</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnXZ_view.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnEdges.setToolTip(QCoreApplication.translate("MainWindow", u"Display / hide 3D Body edges", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnEdges.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnGrid.setToolTip(QCoreApplication.translate("MainWindow", u"Display / hide Grid", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnGrid.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnHideAllExceptSelected.setToolTip(QCoreApplication.translate("MainWindow", u"Hide all objects except selected Body", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnHideAllExceptSelected.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnUnhideAll.setToolTip(QCoreApplication.translate("MainWindow", u"Unhide All objects in the Viewport", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnUnhideAll.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnBackgroundTheme.setToolTip(QCoreApplication.translate("MainWindow", u"Toggle bright / dark background in the Viewport", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnBackgroundTheme.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnUnselectAll.setToolTip(QCoreApplication.translate("MainWindow", u"Unselect All objects", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnUnselectAll.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnHideShowObjects.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Hide visuals for Reference Frames, Joints, Forces and Torques</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnHideShowObjects.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnScaleVisuals.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Freeze the actual size of the visuals for Reference Frames, Joints, Forces and Torques</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnScaleVisuals.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnProjection.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Toggle the 3D Viewport between Perspective and Orthographic (Parallel) projection</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnProjection.setText("")
+#if QT_CONFIG(tooltip)
+        self.btnFitAll.setToolTip(QCoreApplication.translate("MainWindow", u"Fit All object in the current view", None))
+#endif // QT_CONFIG(tooltip)
+        self.btnFitAll.setText("")
         self.menuFile.setTitle(QCoreApplication.translate("MainWindow", u"File", None))
         self.menuSettings.setTitle(QCoreApplication.translate("MainWindow", u"Settings", None))
         self.grbBodyProperties.setTitle(QCoreApplication.translate("MainWindow", u"Body Properties", None))
@@ -4471,6 +4595,9 @@ class Ui_MainWindow(object):
 #endif // QT_CONFIG(tooltip)
         self.btnStepForward.setText("")
         self.lblAnimationTime.setText(QCoreApplication.translate("MainWindow", u"Animation Time: 0s", None))
+#if QT_CONFIG(tooltip)
+        self.hslAnimSlider.setToolTip(QCoreApplication.translate("MainWindow", u"Animation time Tracker", None))
+#endif // QT_CONFIG(tooltip)
 #if QT_CONFIG(tooltip)
         self.btnExportVideo.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Export the Animation of the entire Simulation in .webm format</p></body></html>", None))
 #endif // QT_CONFIG(tooltip)
@@ -5021,6 +5148,34 @@ class Ui_MainWindow(object):
         self.btnAddMotion.setText(QCoreApplication.translate("MainWindow", u"Create Motion", None))
         self.btnSplineMotion.setText(QCoreApplication.translate("MainWindow", u"Spline", None))
         self.chkEnabledMotion.setText(QCoreApplication.translate("MainWindow", u"Enabled", None))
+        self.rbnKinematicLock.setText(QCoreApplication.translate("MainWindow", u"Kinematic Lock", None))
+        self.rbnPD_Servo.setText(QCoreApplication.translate("MainWindow", u"PD Servo", None))
+        self.lbl_Kp.setText(QCoreApplication.translate("MainWindow", u"Kp, Nmm/deg", None))
+#if QT_CONFIG(tooltip)
+        self.Edit_Kp.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Stiffness of the Spring</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.Edit_Kp.setText(QCoreApplication.translate("MainWindow", u"50000", None))
+        self.lbl_Kd.setText(QCoreApplication.translate("MainWindow", u"Kd, Nmm/(deg/s)", None))
+#if QT_CONFIG(tooltip)
+        self.Edit_Kd.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Stiffness of the Spring</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.Edit_Kd.setText(QCoreApplication.translate("MainWindow", u"100", None))
+        self.lbl_Torque_Limit.setText(QCoreApplication.translate("MainWindow", u"Max Torque, Nmm", None))
+#if QT_CONFIG(tooltip)
+        self.Edit_Torque_Limit.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Stiffness of the Spring</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.Edit_Torque_Limit.setText(QCoreApplication.translate("MainWindow", u"300000", None))
+        self.lbl_Max_Angle.setText(QCoreApplication.translate("MainWindow", u"Max Angle, deg", None))
+#if QT_CONFIG(tooltip)
+        self.Edit_Max_Angle.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Stiffness of the Spring</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.Edit_Max_Angle.setText(QCoreApplication.translate("MainWindow", u"180", None))
+        self.lbl_Min_Angle.setText(QCoreApplication.translate("MainWindow", u"Min Angle, deg", None))
+#if QT_CONFIG(tooltip)
+        self.Edit_Min_Angle.setToolTip(QCoreApplication.translate("MainWindow", u"<html><head/><body><p>Define the Stiffness of the Spring</p></body></html>", None))
+#endif // QT_CONFIG(tooltip)
+        self.Edit_Min_Angle.setText(QCoreApplication.translate("MainWindow", u"-180", None))
+        self.chkPosLimitsOn.setText(QCoreApplication.translate("MainWindow", u"Position Limits On", None))
         self.grbVisuals.setTitle(QCoreApplication.translate("MainWindow", u"Visuals Length, mm", None))
         self.lbl_RFLength.setText(QCoreApplication.translate("MainWindow", u"Reference Frames", None))
         self.lblJoints_Length.setText(QCoreApplication.translate("MainWindow", u"Joints/ Bushings", None))

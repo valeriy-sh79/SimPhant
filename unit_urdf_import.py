@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.11.1
+#  Version: 2026.12.1
 #  Module: unit_urdf_import.py
 #  Description:
 #      Parses URDF (Unified Robot Description Format) robot models into a
@@ -36,6 +36,8 @@ import numpy as np
 import trimesh
 import pyvista as pv
 
+from unit_primitives import PrimitiveGenerator
+
 # Matches the MMtoM convention used throughout unit_rigidbody.py / main.py:
 # SimPhant's mesh/actor layer is natively in millimeters, while URDF assets
 # (and all physics-side vectors in this module) are expressed in meters.
@@ -60,6 +62,18 @@ def _parse_floats(text, count, default=0.0):
     if len(vals) < count:
         vals += [default] * (count - len(vals))
     return vals[:count]
+
+
+def _parse_scale(scale_text):
+    """ Parses a URDF `scale` attribute ('sx sy sz' or uniform 's'), defaulting to (1.0, 1.0, 1.0). """
+    if not scale_text or not scale_text.strip():
+        return (1.0, 1.0, 1.0)
+    vals = [float(v) for v in scale_text.strip().split()]
+    if len(vals) == 1:
+        return (vals[0], vals[0], vals[0])
+    if len(vals) == 2:
+        return (vals[0], vals[1], 1.0)
+    return (vals[0], vals[1], vals[2])
 
 
 def rpy_to_matrix(rpy):
@@ -160,11 +174,30 @@ def _resolve_package_uri(filename, base_dir, max_levels=3):
 # --- DATA MODEL ---
 # =============================================================================
 class UrdfVisual:
-    """ A single <visual> entry: a mesh plus its local offset and resolved color. """
-    def __init__(self, origin, mesh_path, color_rgba=None):
-        self.origin = origin            # 4x4 matrix: visual mesh frame, relative to the owning link's frame
-        self.mesh_path = mesh_path      # absolute, resolved filesystem path to the mesh asset
+    """
+    A single <visual> entry: either an external mesh asset (`geom_type='mesh'`) or an
+    inline URDF primitive (`'box'`, `'cylinder'`, `'sphere'`, `'capsule'`), plus its
+    local 4x4 `<origin>` offset, optional scale, and resolved `(r, g, b, a)` color.
+    """
+    def __init__(
+        self,
+        origin,
+        mesh_path=None,
+        color_rgba=None,
+        geom_type='mesh',
+        geom_params=None,
+        scale=None,
+    ):
+        self.origin = origin            # 4x4 matrix: visual geometry frame, relative to the owning link's frame
+        self.mesh_path = mesh_path      # absolute filesystem path for 'mesh', or None for inline primitives
         self.color_rgba = color_rgba    # (r, g, b, a) floats in [0, 1], or None if unresolved
+        self.geom_type = geom_type      # 'mesh' | 'box' | 'cylinder' | 'sphere' | 'capsule'
+        self.geom_params = dict(geom_params or {})
+        self.scale = (
+            tuple(float(v) for v in scale)
+            if scale is not None
+            else (1.0, 1.0, 1.0)
+        )
 
 
 class UrdfInertial:
@@ -194,7 +227,8 @@ class UrdfLink:
 class UrdfJoint:
     """ A single <joint>: connects a parent link to a child link with a fixed offset and motion axis. """
     def __init__(self, name, joint_type, parent, child, origin, axis,
-                 limit_lower=None, limit_upper=None, limit_effort=None, limit_velocity=None):
+                 limit_lower=None, limit_upper=None, limit_effort=None, limit_velocity=None,
+                 damping=None, friction=None):
         self.name = name
         self.joint_type = joint_type   # raw URDF string: 'revolute', 'continuous', 'prismatic', 'fixed', 'planar', 'floating'
         self.parent = parent           # parent link name
@@ -205,6 +239,8 @@ class UrdfJoint:
         self.limit_upper = limit_upper       # float (rad or m) or None
         self.limit_effort = limit_effort     # float (Nm or N) or None
         self.limit_velocity = limit_velocity # float (rad/s or m/s) or None
+        self.damping = damping               # float (Nms/rad or Ns/m) or None
+        self.friction = friction             # float (Nm or N) or None
 
 
 class UrdfRobot:
@@ -312,31 +348,14 @@ class UrdfRobot:
         return UrdfInertial(origin=origin, mass=mass, inertia_tensor=inertia_tensor)
 
     def _parse_visual(self, link_name, visual_elem):
-        origin = origin_to_matrix(visual_elem.find('origin'))
-
         geometry_elem = visual_elem.find('geometry')
-        mesh_path = None
-        if geometry_elem is not None:
-            mesh_elem = geometry_elem.find('mesh')
-            if mesh_elem is not None:
-                filename = mesh_elem.get('filename')
-                if filename:
-                    if filename.startswith('package://'):
-                        resolved = _resolve_package_uri(filename, self.base_dir)
-                        if resolved is None:
-                            self.skipped_visuals.append(
-                                (link_name, f"Could not resolve package:// URI (no ROS package index available): {filename}"))
-                            return None
-                        mesh_path = resolved
-                    else:
-                        mesh_path = os.path.normpath(os.path.join(self.base_dir, filename))
-            else:
-                # Primitive geometry (<box>/<cylinder>/<sphere>) -- SimPhant already has its
-                # own PrimitiveGenerator; mapping URDF primitives to it is a future enhancement.
-                self.skipped_visuals.append((link_name, "Non-mesh primitive geometry (box/cylinder/sphere) not yet supported"))
-
-        if mesh_path is None:
+        if geometry_elem is None:
             return None
+
+        origin_elem = visual_elem.find('origin')
+        if origin_elem is None:
+            origin_elem = geometry_elem.find('origin')
+        origin = origin_to_matrix(origin_elem)
 
         color_rgba = None
         material_elem = visual_elem.find('material')
@@ -347,7 +366,135 @@ class UrdfRobot:
             else:
                 color_rgba = self.materials.get(material_elem.get('name'))
 
-        return UrdfVisual(origin=origin, mesh_path=mesh_path, color_rgba=color_rgba)
+        mesh_elem = geometry_elem.find('mesh')
+        if mesh_elem is not None:
+            filename = mesh_elem.get('filename')
+            if not filename:
+                self.skipped_visuals.append((link_name, "<mesh> element is missing 'filename' attribute"))
+                return None
+            if filename.startswith('package://'):
+                resolved = _resolve_package_uri(filename, self.base_dir)
+                if resolved is None:
+                    self.skipped_visuals.append(
+                        (link_name, f"Could not resolve package:// URI (no ROS package index available): {filename}")
+                    )
+                    return None
+                mesh_path = resolved
+            else:
+                mesh_path = os.path.normpath(os.path.join(self.base_dir, filename))
+
+            try:
+                scale = _parse_scale(mesh_elem.get('scale'))
+            except ValueError:
+                scale = (1.0, 1.0, 1.0)
+            if any(abs(s) <= 1e-12 for s in scale):
+                self.skipped_visuals.append((link_name, f"Degenerate zero <mesh> scale '{mesh_elem.get('scale')}'"))
+                return None
+            return UrdfVisual(
+                origin=origin,
+                mesh_path=mesh_path,
+                color_rgba=color_rgba,
+                geom_type='mesh',
+                scale=scale,
+            )
+
+        box_elem = geometry_elem.find('box')
+        if box_elem is not None:
+            try:
+                raw_size = _parse_floats(box_elem.get('size'), 3, default=0.0)
+                scale = _parse_scale(box_elem.get('scale'))
+            except ValueError:
+                self.skipped_visuals.append((link_name, f"Invalid <box> attributes: {dict(box_elem.attrib)}"))
+                return None
+            lx = abs(raw_size[0] * scale[0])
+            ly = abs(raw_size[1] * scale[1])
+            lz = abs(raw_size[2] * scale[2])
+            if lx <= 0.0 or ly <= 0.0 or lz <= 0.0:
+                self.skipped_visuals.append((link_name, f"Non-positive <box> size: '{box_elem.get('size')}'"))
+                return None
+            return UrdfVisual(
+                origin=origin,
+                mesh_path=None,
+                color_rgba=color_rgba,
+                geom_type='box',
+                geom_params={'size': (lx, ly, lz)},
+            )
+
+        cyl_elem = geometry_elem.find('cylinder')
+        if cyl_elem is not None:
+            len_attr = cyl_elem.get('length')
+            if len_attr is None:
+                len_attr = cyl_elem.get('height', '0')
+            try:
+                radius = float(cyl_elem.get('radius', '0'))
+                length = float(len_attr)
+                scale = _parse_scale(cyl_elem.get('scale'))
+            except ValueError:
+                self.skipped_visuals.append((link_name, f"Invalid <cylinder> attributes: {dict(cyl_elem.attrib)}"))
+                return None
+            r_eff = abs(radius) * 0.5 * (abs(scale[0]) + abs(scale[1]))
+            l_eff = abs(length * scale[2])
+            if r_eff <= 0.0 or l_eff <= 0.0:
+                self.skipped_visuals.append(
+                    (link_name, f"Non-positive <cylinder> radius/length: radius={radius}, length={length}")
+                )
+                return None
+            return UrdfVisual(
+                origin=origin,
+                mesh_path=None,
+                color_rgba=color_rgba,
+                geom_type='cylinder',
+                geom_params={'radius': r_eff, 'length': l_eff},
+            )
+
+        sph_elem = geometry_elem.find('sphere')
+        if sph_elem is not None:
+            try:
+                radius = float(sph_elem.get('radius', '0'))
+                scale = _parse_scale(sph_elem.get('scale'))
+            except ValueError:
+                self.skipped_visuals.append((link_name, f"Invalid <sphere> attributes: {dict(sph_elem.attrib)}"))
+                return None
+            if radius <= 0.0 or any(abs(s) <= 1e-12 for s in scale):
+                self.skipped_visuals.append((link_name, f"Non-positive <sphere> radius: {radius}"))
+                return None
+            return UrdfVisual(
+                origin=origin,
+                mesh_path=None,
+                color_rgba=color_rgba,
+                geom_type='sphere',
+                geom_params={'radius': radius},
+                scale=tuple(abs(s) for s in scale),
+            )
+
+        cap_elem = geometry_elem.find('capsule')
+        if cap_elem is not None:
+            len_attr = cap_elem.get('length')
+            if len_attr is None:
+                len_attr = cap_elem.get('height', '0')
+            try:
+                radius = float(cap_elem.get('radius', '0'))
+                length = float(len_attr)
+            except ValueError:
+                self.skipped_visuals.append((link_name, f"Invalid <capsule> attributes: {dict(cap_elem.attrib)}"))
+                return None
+            if radius <= 0.0 or length < 0.0:
+                self.skipped_visuals.append(
+                    (link_name, f"Invalid <capsule> radius/length: radius={radius}, length={length}")
+                )
+                return None
+            return UrdfVisual(
+                origin=origin,
+                mesh_path=None,
+                color_rgba=color_rgba,
+                geom_type='capsule',
+                geom_params={'radius': radius, 'length': length},
+            )
+
+        other_tags = [ch.tag for ch in geometry_elem if ch.tag != 'origin']
+        if other_tags:
+            self.skipped_visuals.append((link_name, f"Unsupported visual geometry <{other_tags[0]}>"))
+        return None
 
     @staticmethod
     def _parse_joint(joint_elem):
@@ -397,12 +544,28 @@ class UrdfRobot:
                 except ValueError:
                     pass
 
+        damping = None
+        friction = None
+        dyn_elem = joint_elem.find('dynamics')
+        if dyn_elem is not None:
+            if dyn_elem.get('damping') is not None:
+                try:
+                    damping = float(dyn_elem.get('damping'))
+                except ValueError:
+                    pass
+            if dyn_elem.get('friction') is not None:
+                try:
+                    friction = float(dyn_elem.get('friction'))
+                except ValueError:
+                    pass
+
         return UrdfJoint(
             name=name, joint_type=joint_type,
             parent=parent_elem.get('link'), child=child_elem.get('link'),
             origin=origin, axis=axis,
             limit_lower=limit_lower, limit_upper=limit_upper,
             limit_effort=limit_effort, limit_velocity=limit_velocity,
+            damping=damping, friction=friction,
         )
 
     # ------------------------------------------
@@ -504,7 +667,7 @@ def _polydata_to_trimesh(polydata):
     return mesh
 
 
-def _boolean_union_pair(mesh_a, mesh_b, tol_volume=1e-9):
+def _boolean_union_pair(mesh_a, mesh_b, tol_volume=1e-12):
     """
     Attempts a watertight boolean union of two trimesh solids already positioned in the
     same local frame -- mirroring SimPhant's existing Boolean Union feature (see
@@ -562,10 +725,62 @@ def _boolean_union_pair(mesh_a, mesh_b, tol_volume=1e-9):
         return None, f"error: {pyvista_exc}"
 
 
+def _build_visual_local_mesh_m(link_name, visual, warn_callback=None):
+    """
+    Loads or procedurally generates the trimesh solid for a single `UrdfVisual` in meters
+    and transforms it by `visual.origin` into the owning link's local coordinate frame.
+    """
+    gtype = getattr(visual, 'geom_type', 'mesh')
+    params = getattr(visual, 'geom_params', {})
+    scale = getattr(visual, 'scale', (1.0, 1.0, 1.0))
+
+    if gtype == 'mesh':
+        try:
+            raw_mesh = trimesh.load(visual.mesh_path, force='mesh')
+        except Exception as exc:
+            _notify(warn_callback, f"Link '{link_name}': failed to load mesh '{visual.mesh_path}': {exc}")
+            return None
+        if raw_mesh is None or raw_mesh.is_empty:
+            _notify(warn_callback, f"Link '{link_name}': mesh '{visual.mesh_path}' is empty, skipped.")
+            return None
+        if scale != (1.0, 1.0, 1.0):
+            raw_mesh.apply_transform(np.diag([scale[0], scale[1], scale[2], 1.0]))
+
+    elif gtype == 'box':
+        lx, ly, lz = params['size']
+        raw_mesh = PrimitiveGenerator.generate_box(lx * MMtoM, ly * MMtoM, lz * MMtoM)
+        raw_mesh.apply_scale(1.0 / MMtoM)
+
+    elif gtype == 'cylinder':
+        r = params['radius']
+        length = params['length']
+        raw_mesh = PrimitiveGenerator.generate_cylinder(r * MMtoM, length * MMtoM)
+        raw_mesh.apply_scale(1.0 / MMtoM)
+
+    elif gtype == 'sphere':
+        r = params['radius']
+        raw_mesh = PrimitiveGenerator.generate_sphere(r * MMtoM)
+        raw_mesh.apply_scale(1.0 / MMtoM)
+        if scale != (1.0, 1.0, 1.0):
+            raw_mesh.apply_transform(np.diag([scale[0], scale[1], scale[2], 1.0]))
+
+    elif gtype == 'capsule':
+        r = params['radius']
+        length = params['length']
+        raw_mesh = trimesh.creation.capsule(height=length, radius=r)
+
+    else:
+        _notify(warn_callback, f"Link '{link_name}': unsupported visual geometry type '{gtype}', skipped.")
+        return None
+
+    raw_mesh.apply_transform(visual.origin)
+    return raw_mesh
+
+
 def merge_link_visual_meshes(link, warn_callback=None):
     """
-    Loads and merges all <visual> meshes of a URDF link into a single trimesh solid,
-    expressed in the link's own local frame (meters, matching UrdfInertial/UrdfJoint).
+    Loads/generates and merges all <visual> geometries of a URDF link into a single trimesh
+    solid, expressed in the link's own local frame (meters, matching UrdfInertial/UrdfJoint).
 
     Strategy: fold the pieces together one at a time. For each new piece, first try a
     watertight boolean union against the accumulated mesh (correct when visual pieces
@@ -581,18 +796,9 @@ def merge_link_visual_meshes(link, warn_callback=None):
 
     loaded = []
     for visual in link.visuals:
-        try:
-            raw_mesh = trimesh.load(visual.mesh_path, force='mesh')
-        except Exception as exc:
-            _notify(warn_callback, f"Link '{link.name}': failed to load mesh '{visual.mesh_path}': {exc}")
-            continue
-
-        if raw_mesh is None or raw_mesh.is_empty:
-            _notify(warn_callback, f"Link '{link.name}': mesh '{visual.mesh_path}' is empty, skipped.")
-            continue
-
-        raw_mesh.apply_transform(visual.origin)
-        loaded.append(raw_mesh)
+        raw_mesh = _build_visual_local_mesh_m(link.name, visual, warn_callback=warn_callback)
+        if raw_mesh is not None:
+            loaded.append(raw_mesh)
 
     if not loaded:
         return None

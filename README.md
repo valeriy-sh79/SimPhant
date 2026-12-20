@@ -11,6 +11,7 @@ SimPhant® is an engineering-focused multibody dynamics (MBD) simulation environ
 - Documentation website: [SimPhant Docs](https://valeriy-sh79.github.io/simphant-docs/)
 - Documentation source: [simphant-docs](https://github.com/valeriy-sh79/simphant-docs)
 - Bug reports and feature requests: [Issue tracker](https://github.com/valeriy-sh79/SimPhant/issues)
+- Project page with the latest updates: [SimPhant LinkedIn](https://www.linkedin.com/company/simphant)
 
 ## Getting Started
 
@@ -34,6 +35,8 @@ If you want to inspect the implementation, modify the solver, or contribute code
 - Integrated CAD Boolean operations: Unite, Cut Out, and Intersect
 - Import of URDF models for robotic system simulations
 - Robotics & Inverse Kinematics Workbench providing a complete kinematic and inverse-dynamics workflow for articulated mechanisms
+- ZMP (Zero Moment Point) and CoG dynamic analysis for the robotic system stability 
+- Compliant Joint Proportional-Derivative (PD) Servo: a realistic torque/force-driven actuator mode for Robotic Joints Motion
 - Mass, center-of-gravity, inertia tensor, and principal-axis calculations
 - Reference frames and body positioning tools
 - Joints including fixed, spherical, revolute, cylindrical, prismatic, and planar joints
@@ -60,7 +63,9 @@ SimPhant is under active development. APIs, user-interface details, simulation f
 
 The source code is publicly available so users and contributors can inspect, use, modify, and share the software under the terms of the project license.
 
-The latest release announcements are published on the [SimPhant LinkedIn](https://www.linkedin.com/company/simphant) page.
+Follow SimPhant's LinkedIn page for release announcements, new solver features, modeling tutorials, and benchmark demonstrations:
+
+- Public page: [LinkedIn](https://www.linkedin.com/company/simphant)
 
 ## Choose Your Edition
 
@@ -205,12 +210,6 @@ User documentation is maintained in a separate Docusaurus repository:
 
 The documentation site contains the user guide, feature notes, and multilingual documentation content for English, Russian, and Ukrainian users.
 
-## Updates
-
-Follow SimPhant's LinkedIn page for release announcements, new solver features, modeling tutorials, and benchmark demonstrations:
-
-- Public page: [LinkedIn](https://www.linkedin.com/company/simphant)
-
 ## Discussions
 
 Feel free to join Discussions as a place to connect with other members of our community, ask questions and share ideas!
@@ -231,4 +230,6 @@ Documentation fixes can be submitted through the [simphant-docs repository](http
 ## Support
 
 Please use the [SimPhant issue tracker](https://github.com/valeriy-sh79/SimPhant/issues) for bug reports, installation problems, and feature requests. When reporting a problem, include the SimPhant version, operating system, reproduction steps, and any traceback or screenshots that help explain the issue.
+
+- Author: [Valeriy Shapovalov](https://www.linkedin.com/in/valeriy-shapovalov-9762a098/)
 

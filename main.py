@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.12.0
+#  Version: 2026.12.1
 #  Module: main.py
 #  Description:
 #     Main entry point for the SimPhant application. Initializes and runs the main window.
@@ -62,7 +62,10 @@ from unit_solver import MBSolver
 from PySide6.QtCore import QTimer, QEvent, Qt, QObject, Signal, QUrl, QByteArray, QSize, QRectF
 from unit_springs import CompressionSpring, TorsionSpring, Bushing, compile_two_arg_expression
 from unit_project import ProjectManager
-from unit_motions import JointMotion, MotionTransRot, MotionType
+from unit_motions import (
+    JointMotion, MotionTransRot, MotionType, MotionControlMode,
+    ROT_SERVO_GAIN_SI_TO_UI, TRANS_SERVO_GAIN_SI_TO_UI,
+)
 from unit_spline import SplineDataError, SplineEditorDialog, is_spline_expression, load_spline_expression
 from math_kernels import warm_up_numba_kernels
 import unit_urdf_import
@@ -70,9 +73,10 @@ import unit_urdf_import
 APP_NAME = "SimPhant"
 APP_MAIN_WINDOW_TITLE = "SimPhant Physics Engine - MBD Simulator"
 APP_DESCRIPTION = "Multibody Dynamics (MBD) Physics Engine & Simulation Environment"
-APP_VERSION = "2026.12.0"
+APP_VERSION = "2026.12.1"
 APP_RELEASE_DATE = "XXXX/XX/XX" # Placeholder for the actual release date
 APP_LICENSE = "GNU General Public License v3.0"
+APP_LINKEDIN_URL = "https://www.linkedin.com/company/simphant"
 APP_CREDITS_NAME = "Valeriy Shapovalov"
 APP_CREDITS_URL = "https://www.linkedin.com/in/valeriy-shapovalov-9762a098/"
 APP_SOURCE_REPOSITORY_URL = "https://github.com/valeriy-sh79/SimPhant"
@@ -177,6 +181,16 @@ def populate_simphant_info_layout(layout, parent, include_loading=False):
         f"License: {APP_LICENSE}"
     )
     layout.addWidget(text_label)
+
+    linkedin_label = QLabel(parent)
+    linkedin_label.setAlignment(Qt.AlignCenter)
+    linkedin_label.setOpenExternalLinks(True)
+    linkedin_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
+    linkedin_label.setStyleSheet("font-size: 9pt;")
+    linkedin_label.setText(
+        f'Official LinkedIn page: <a href="{APP_LINKEDIN_URL}">SimPhant</a>'
+    )
+    layout.addWidget(linkedin_label)
 
     credits_label = QLabel(parent)
     credits_label.setAlignment(Qt.AlignCenter)
@@ -586,7 +600,7 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.cmbMotionTransRot.currentIndexChanged.connect(self.on_motion_trans_rot_changed)
         self.ui.cmbMotionType.currentIndexChanged.connect(self.on_motion_trans_rot_changed)
         
-        # --- UI Connections: Kinematic Motions ---
+        # --- UI Connections: Kinematic Motions & PD Servos ---
         self.ui.btnAddMotion.clicked.connect(self.add_motion)
         self.ui.btnUpdateMotion.clicked.connect(self.update_motion)
         self.ui.btnDelMotion.clicked.connect(self.delete_motion)
@@ -594,6 +608,17 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.chkEnabledMotion.toggled.connect(self.toggle_motion_enabled)
         if hasattr(self.ui, 'btnSplineMotion'):
             self.ui.btnSplineMotion.clicked.connect(self.open_motion_spline_dialog)
+        if hasattr(self.ui, 'rbnPD_Servo'):
+            self.ui.rbnPD_Servo.toggled.connect(self.on_motion_control_mode_toggled)
+        if hasattr(self.ui, 'rbnKinematicLock'):
+            self.ui.rbnKinematicLock.toggled.connect(self.on_motion_control_mode_toggled)
+        if hasattr(self.ui, 'chkPosLimitsOn'):
+            self.ui.chkPosLimitsOn.toggled.connect(self.on_motion_pos_limits_toggled)
+        for servo_edit_name in ('Edit_Kp', 'Edit_Kd', 'Edit_Torque_Limit', 'Edit_Max_Angle', 'Edit_Min_Angle'):
+            if hasattr(self.ui, servo_edit_name):
+                getattr(self.ui, servo_edit_name).textChanged.connect(
+                    lambda txt, w_name=servo_edit_name: self._validate_servo_numeric_field(w_name, txt)
+                )
         
         # --- UI Button Connections ---
         self.ui.btnSolve.clicked.connect(self.run_physics_simulation)  
@@ -711,12 +736,19 @@ class PhysicsEngineMain(QMainWindow):
         self.playback_timer.timeout.connect(self.on_playback_tick)
         self.playback_time = 0.0
         self.simulation_dt = 0.01 # Will be overwritten by the Solver
+        self._anim_slider_was_playing = False
         
         # --- Animation UI Connections ---
         self.ui.btnRunAnimation.clicked.connect(self.run_animation)
         self.ui.btnPauseAnimation.clicked.connect(self.pause_animation)
         self.ui.btnStopAnimation.clicked.connect(self.stop_animation)
         self.ui.hslAnimSpeed.valueChanged.connect(self.update_speed_label)
+        if hasattr(self.ui, 'Edit_FPS'):
+            self.ui.Edit_FPS.editingFinished.connect(self.update_animation_slider_steps)
+        if hasattr(self.ui, 'hslAnimSlider'):
+            self.ui.hslAnimSlider.sliderPressed.connect(self.on_animation_slider_pressed)
+            self.ui.hslAnimSlider.sliderReleased.connect(self.on_animation_slider_released)
+            self.ui.hslAnimSlider.valueChanged.connect(self.on_animation_slider_changed)
         # --- Video Export Connection ---
         if hasattr(self.ui, 'btnExportVideo'):
             self.ui.btnExportVideo.clicked.connect(self.export_video)
@@ -729,7 +761,8 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnPauseAnimation.setEnabled(False)
         self.ui.btnStopAnimation.setEnabled(False)
         self.ui.btnStepForward.setEnabled(False)   
-        self.ui.btnStepBackward.setEnabled(False)  
+        self.ui.btnStepBackward.setEnabled(False)
+        self._reset_animation_slider()  
         
         # self.ui.btnRenameBody.clicked.connect(self.rename_body)    
            
@@ -781,6 +814,10 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnUnhideAll.clicked.connect(self.unhide_all)
         self.ui.btnHideAllExceptSelected.clicked.connect(self.hide_all_except_selected)
         self.ui.btnBackgroundTheme.clicked.connect(self.toggle_background)
+        if hasattr(self.ui, 'btnRotateZ180'):
+            self.ui.btnRotateZ180.clicked.connect(self.rotate_screen_z_180)
+        if hasattr(self.ui, 'btnRotateY90'):
+            self.ui.btnRotateY90.clicked.connect(self.rotate_screen_y_90_ccw)
         if hasattr(self.ui, 'btnXY_view'):
             self.ui.btnXY_view.clicked.connect(self.set_xy_view)
         if hasattr(self.ui, 'btnZY_view'):
@@ -912,6 +949,8 @@ class PhysicsEngineMain(QMainWindow):
             self.ui.btnRobotic_IK: "Slide55.svg",
             self.ui.btnImportURDF: "Slide56.svg",
             self.ui.btnPlane: "Slide57.svg",
+            self.ui.btnRotateZ180: "Slide58.svg",
+            self.ui.btnRotateY90: "Slide59.svg",
 
         }
         self._install_theme_change_hooks()
@@ -953,8 +992,8 @@ class PhysicsEngineMain(QMainWindow):
             self.current_project_file = filepath
             self.setWindowTitle(f"SimPhant Physics Engine - {os.path.basename(filepath)}")
             
-            self.update_rframe_scales() 
-            self.ui.btnHideShowObjects.setChecked(False)
+            self.update_rframe_scales()
+            self.toggle_auxiliary_objects(self.ui.btnHideShowObjects.isChecked())
 
     def save_project(self):
         """ Saves directly to the active file. If no file is active, triggers Save As. """
@@ -1201,11 +1240,36 @@ class PhysicsEngineMain(QMainWindow):
             self._startup_update_check_scheduled = True
             QTimer.singleShot(2000, self.check_for_updates_on_startup)
 
+    def _close_and_cleanup_robotics_window(self):
+        """Closes, undocks, and disposes RoboticsWindow and wipes cached robotics project state."""
+        rw = getattr(self, 'robotics_window', None)
+        self.robotics_window = None
+        self.robotics_project_state = None
+        if rw is not None:
+            try:
+                rw.close_and_dispose()
+            except Exception:
+                pass
+
+    def _sync_robotics_after_scene_edit(self):
+        """Cleans up RoboticsWindow if fewer than 2 moving bodies or 0 joints remain, or refreshes its selectors."""
+        moving_bodies = [b for b in self.physics_bodies.values() if not b.is_ground and getattr(b, 'enabled', True)]
+        if len(moving_bodies) < 2 or len(getattr(self, 'joints_list', [])) < 1:
+            self._close_and_cleanup_robotics_window()
+            return
+        rw = getattr(self, 'robotics_window', None)
+        if rw is not None:
+            rw.populate_scene_selectors(preserve_previous=True)
+            if not rw.is_active_chain_valid_in_scene():
+                rw.rebuild_chain(auto_quiet=True)
+
     def clear_scene_for_loading(self):
         """ Safely purges all memory and 3D actors to prepare for a new file. """
+        if hasattr(self, 'playback_timer') and self.playback_timer.isActive():
+            self.playback_timer.stop()
         self.clear_selection()
-        if getattr(self, 'robotics_window', None) is not None:
-            self.robotics_window.clear_3d_preview_actors(render=False)
+        self._close_and_cleanup_robotics_window()
+        self.solver = None
         
         # 1. Remove all 3D Actors from the Viewport
         for b in self.physics_bodies.values():
@@ -1228,10 +1292,6 @@ class PhysicsEngineMain(QMainWindow):
         # --- Purge Motions memory! ---
         if hasattr(self, 'motions_list'): self.motions_list.clear()
         self.selected_motion = None
-        self.robotics_project_state = None
-        if getattr(self, 'robotics_window', None) is not None:
-            self.robotics_window._waypoints.clear()
-            self.robotics_window._rebuild_waypoint_table()
         # --- Purge the Gear memory! ---
         if hasattr(self, 'gear_pairs_list'): self.gear_pairs_list.clear() 
         # ---------------------------------------
@@ -1261,6 +1321,7 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnStopAnimation.setEnabled(False)
         self.ui.btnStepForward.setEnabled(False)   
         self.ui.btnStepBackward.setEnabled(False)
+        self._reset_animation_slider()
         
         # --- Lock CSV Export and tracking flag! ---
         if hasattr(self.ui, 'btnExportCSV'):
@@ -1713,6 +1774,11 @@ class PhysicsEngineMain(QMainWindow):
             traceback.print_exc()
             return
 
+        if hasattr(self, 'invalidate_results'):
+            self.invalidate_results()
+        if getattr(self, 'robotics_window', None) is not None:
+            self._sync_robotics_after_scene_edit()
+
         summary_msg = (
             f"Imported '{robot.name}':\n"
             f"  {stats['bodies_created']} rigid bodies\n"
@@ -1753,7 +1819,7 @@ class PhysicsEngineMain(QMainWindow):
         inertia, world-placed mesh), one RFrame-only entry per meshless placeholder
         link (e.g. 'imu_in_pelvis', 'd435_link'), and one Joint per URDF joint whose
         child is a real body. Returns a small stats dict for the caller's UI summary. """
-        warnings = []
+        warnings = [f"Link '{lname}': {reason}" for lname, reason in getattr(robot, 'skipped_visuals', ())]
 
         world_transforms = unit_urdf_import.compute_forward_kinematics(robot)
         link_meshes = unit_urdf_import.load_all_link_meshes(robot, warn_callback=warnings.append)
@@ -1860,6 +1926,10 @@ class PhysicsEngineMain(QMainWindow):
                 new_joint.max_effort = float(joint.limit_effort)
             if joint.limit_velocity is not None:
                 new_joint.max_velocity = float(joint.limit_velocity)
+            if getattr(joint, 'damping', None) is not None:
+                new_joint.damping = float(joint.damping)
+            if getattr(joint, 'friction', None) is not None:
+                new_joint.friction = float(joint.friction)
 
             anchor_pos = unit_urdf_import.joint_world_anchor(joint, world_transforms)
             axis_world = unit_urdf_import.joint_world_axis(joint, world_transforms)
@@ -2023,6 +2093,58 @@ class PhysicsEngineMain(QMainWindow):
     def set_xz_view(self):
         """Sets the viewport to the global XZ plane with +Z down and +X right."""
         self._set_global_plane_view([0.0, 1.0, 0.0], [0.0, 0.0, -1.0], "Global XZ View")
+
+    def _get_screen_axes(self):
+        """Returns orthonormal screen axes (e_x right, e_y into screen, e_z up) in world coordinates."""
+        if not hasattr(self, 'plotter') or self.plotter is None or self.plotter.camera is None:
+            return None
+
+        camera = self.plotter.camera
+        focal_point = np.array(camera.focal_point, dtype=float)
+        camera_position = np.array(camera.position, dtype=float)
+        cam_offset = camera_position - focal_point
+        distance = np.linalg.norm(cam_offset)
+        if distance < 1e-12:
+            return None
+
+        # User's screen RF: X right, Z up, Y = Z x X (into screen along view direction)
+        e_y = -cam_offset / distance
+        up_raw = np.array(camera.up, dtype=float)
+        e_z = up_raw - np.dot(up_raw, e_y) * e_y
+        z_norm = np.linalg.norm(e_z)
+        if z_norm < 1e-12:
+            return None
+        e_z = e_z / z_norm
+        e_x = np.cross(e_y, e_z)
+        return camera, focal_point, cam_offset, e_x, e_y, e_z
+
+    def rotate_screen_z_180(self):
+        """Rotates the scene 180 degrees around the screen Z-axis (up)."""
+        axes = self._get_screen_axes()
+        if axes is None:
+            return
+        camera, focal_point, cam_offset, _, _, e_z = axes
+
+        new_offset = 2.0 * np.dot(cam_offset, e_z) * e_z - cam_offset
+        camera.position = (focal_point + new_offset).tolist()
+        camera.up = e_z.tolist()
+        self.plotter.reset_camera_clipping_range()
+        self.update_rframe_scales()
+        self.plotter.render()
+
+    def rotate_screen_y_90_ccw(self):
+        """Rotates the scene 90 degrees CCW around the screen Y-axis (into screen)."""
+        axes = self._get_screen_axes()
+        if axes is None:
+            return
+        camera, _, _, e_x, _, _ = axes
+
+        # Active +90 deg CCW rotation of the scene around +e_y (into screen) maps screen +Z -> +X,
+        # which corresponds to rotating the camera view-up vector to +e_x.
+        camera.up = e_x.tolist()
+        self.plotter.reset_camera_clipping_range()
+        self.update_rframe_scales()
+        self.plotter.render()
         
     def clear_selection(self):
         """ Resets all visuals, memory, and UI selections via the Unselect All button. """
@@ -2266,8 +2388,15 @@ class PhysicsEngineMain(QMainWindow):
                              
             # --- Auto-Fill for Motions Page ---
             elif self.ui.stckProperties.currentIndex() == 12: # 12 is Motions page index
-                if is_joint:
+                if is_joint and self.ui.btnAddMotion.isEnabled():
                     self.ui.Edit_MotionJoint.setText(item_name)
+                    picked_jt = next((j for j in self.joints_list if j.name == item_name), None)
+                    if picked_jt is not None:
+                        if picked_jt.joint_type == JointType.REVOLUTE:
+                            self.ui.cmbMotionTransRot.setCurrentIndex(1)
+                        elif picked_jt.joint_type == JointType.PRISMATIC:
+                            self.ui.cmbMotionTransRot.setCurrentIndex(0)
+                        self._prefill_pd_servo_ui_from_joint(picked_jt)
                     
             # --- Auto-Fill for Primitives Page (only while defining a new Primitive) ---
             elif hasattr(self.ui, 'Edit_RFPrimitive') and self.ui.Edit_RFPrimitive.isVisible():
@@ -2843,6 +2972,7 @@ class PhysicsEngineMain(QMainWindow):
             
             # Force the label unit update
             self.on_motion_trans_rot_changed(motion.trans_rot.value)
+            self._populate_pd_servo_ui_from_motion(motion)
             
             self.ui.chkEnabledMotion.blockSignals(True)
             self.ui.chkEnabledMotion.setChecked(motion.enabled)
@@ -2865,12 +2995,26 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.chkEnabledMotion.blockSignals(True)
         self.ui.chkEnabledMotion.setChecked(True)
         self.ui.chkEnabledMotion.blockSignals(False)
+
+        if hasattr(self.ui, 'rbnKinematicLock') and hasattr(self.ui, 'rbnPD_Servo'):
+            self.ui.rbnKinematicLock.blockSignals(True)
+            self.ui.rbnPD_Servo.blockSignals(True)
+            self.ui.rbnKinematicLock.setChecked(True)
+            self.ui.rbnPD_Servo.setChecked(False)
+            self.ui.rbnKinematicLock.blockSignals(False)
+            self.ui.rbnPD_Servo.blockSignals(False)
+        if hasattr(self.ui, 'frmPD_Servo'):
+            self.ui.frmPD_Servo.setEnabled(False)
         
         # 3) Set Joint Motion Type in the ComboBox, activate the AddMotion button
-        self.ui.cmbMotionTransRot.setCurrentIndex(type_idx) # 0 = Displacement, 1 = Velocity
+        self.ui.cmbMotionTransRot.blockSignals(True)
+        self.ui.cmbMotionTransRot.setCurrentIndex(type_idx)  # 0 = Translational, 1 = Rotational
+        self.ui.cmbMotionTransRot.blockSignals(False)
+        self._reset_pd_servo_ui_defaults(type_idx)
+        self.on_motion_trans_rot_changed(type_idx)
         self.ui.btnAddMotion.setEnabled(True)
         
-        # 4) Display the Dock (if closed) and open the Joint Page
+        # 4) Display the Dock (if closed) and open the Motion Page
         self.ui.stckProperties.setCurrentIndex(12)
         self.ui.dckProperties.show()
 
@@ -2885,16 +3029,240 @@ class PhysicsEngineMain(QMainWindow):
         )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_expression:
             self.ui.Edit_MotionFunction.setText(dialog.selected_expression)
+
+    def on_motion_control_mode_toggled(self, _checked=False):
+        """Enables `frmPD_Servo` when `rbnPD_Servo` is selected and disables it for `rbnKinematicLock`."""
+        if hasattr(self.ui, 'frmPD_Servo') and hasattr(self.ui, 'rbnPD_Servo'):
+            self.ui.frmPD_Servo.setEnabled(self.ui.rbnPD_Servo.isChecked())
+            if hasattr(self.ui, 'chkPosLimitsOn'):
+                self.on_motion_pos_limits_toggled(self.ui.chkPosLimitsOn.isChecked())
+
+    def on_motion_pos_limits_toggled(self, checked: bool):
+        """Enables or disables `Edit_Max_Angle` and `Edit_Min_Angle` according to `chkPosLimitsOn`."""
+        lim_on = bool(checked)
+        for w_name in ('Edit_Max_Angle', 'Edit_Min_Angle', 'lbl_Max_Angle', 'lbl_Min_Angle'):
+            if hasattr(self.ui, w_name):
+                getattr(self.ui, w_name).setEnabled(lim_on)
+        for edit_name in ('Edit_Max_Angle', 'Edit_Min_Angle'):
+            if hasattr(self.ui, edit_name):
+                self._validate_servo_numeric_field(edit_name, getattr(self.ui, edit_name).text())
+
+    def _reset_pd_servo_ui_defaults(self, trans_rot_idx: int):
+        """Populates sensible default values into `frmPD_Servo` for Translational (0) or Rotational (1) mode."""
+        if not hasattr(self.ui, 'frmPD_Servo'):
+            return
+        if trans_rot_idx == 1:  # Rotational (UI in deg & Nmm)
+            self.ui.Edit_Kp.setText("50000")
+            self.ui.Edit_Kd.setText("100")
+            self.ui.Edit_Torque_Limit.setText("300000")
+            self.ui.Edit_Max_Angle.setText("180")
+            self.ui.Edit_Min_Angle.setText("-180")
+        else:  # Translational (UI in mm & N)
+            self.ui.Edit_Kp.setText("500")
+            self.ui.Edit_Kd.setText("10")
+            self.ui.Edit_Torque_Limit.setText("5000")
+            self.ui.Edit_Max_Angle.setText("1000")
+            self.ui.Edit_Min_Angle.setText("-1000")
+        if hasattr(self.ui, 'chkPosLimitsOn'):
+            self.ui.chkPosLimitsOn.blockSignals(True)
+            self.ui.chkPosLimitsOn.setChecked(True)
+            self.ui.chkPosLimitsOn.blockSignals(False)
+            self.on_motion_pos_limits_toggled(True)
+
+    def _prefill_pd_servo_ui_from_joint(self, joint):
+        """Pre-fills `Kp`, `Kd`, `Max Torque/Force`, `Max`, and `Min` in `frmPD_Servo` from joint metadata."""
+        if not hasattr(self.ui, 'frmPD_Servo') or joint is None:
+            return
+        tr_idx = self.ui.cmbMotionTransRot.currentIndex()
+        self._reset_pd_servo_ui_defaults(tr_idx)
+        j_eff = float(getattr(joint, 'max_effort', 0.0))
+        j_kp = float(getattr(joint, 'servo_kp', 0.0))
+        j_kd = float(getattr(joint, 'servo_kd', 0.0))
+        if tr_idx == 1:  # Rotational: SI (Nm/rad, Nm, rad) -> UI (Nmm/deg, Nmm, deg)
+            if j_kp > 0.0:
+                self.ui.Edit_Kp.setText(f"{j_kp * ROT_SERVO_GAIN_SI_TO_UI:.6g}")
+            if j_kd > 0.0:
+                self.ui.Edit_Kd.setText(f"{j_kd * ROT_SERVO_GAIN_SI_TO_UI:.6g}")
+            if j_eff > 0.0:
+                self.ui.Edit_Torque_Limit.setText(f"{j_eff * 1000.0:.6g}")
+            if getattr(joint, 'limits_enabled', False):
+                self.ui.Edit_Max_Angle.setText(f"{np.rad2deg(joint.limit_max):.6g}")
+                self.ui.Edit_Min_Angle.setText(f"{np.rad2deg(joint.limit_min):.6g}")
+        else:  # Translational: SI (N/m, N, m) -> UI (N/mm, N, mm)
+            if j_kp > 0.0:
+                self.ui.Edit_Kp.setText(f"{j_kp * TRANS_SERVO_GAIN_SI_TO_UI:.6g}")
+            if j_kd > 0.0:
+                self.ui.Edit_Kd.setText(f"{j_kd * TRANS_SERVO_GAIN_SI_TO_UI:.6g}")
+            if j_eff > 0.0:
+                self.ui.Edit_Torque_Limit.setText(f"{j_eff:.6g}")
+            if getattr(joint, 'limits_enabled', False):
+                self.ui.Edit_Max_Angle.setText(f"{joint.limit_max * 1000.0:.6g}")
+                self.ui.Edit_Min_Angle.setText(f"{joint.limit_min * 1000.0:.6g}")
+
+    def _populate_pd_servo_ui_from_motion(self, motion: JointMotion):
+        """Syncs radio buttons, `chkPosLimitsOn`, and converts SI PD servo parameters of `motion` into UI units."""
+        if not hasattr(self.ui, 'frmPD_Servo') or motion is None:
+            return
+        is_servo = motion.is_pd_servo
+        self.ui.rbnKinematicLock.blockSignals(True)
+        self.ui.rbnPD_Servo.blockSignals(True)
+        self.ui.rbnKinematicLock.setChecked(not is_servo)
+        self.ui.rbnPD_Servo.setChecked(is_servo)
+        self.ui.rbnKinematicLock.blockSignals(False)
+        self.ui.rbnPD_Servo.blockSignals(False)
+        self.ui.frmPD_Servo.setEnabled(is_servo)
+
+        kp_ui, kd_ui, lim_ui, min_ui, max_ui = motion.get_servo_params_for_ui()
+        self.ui.Edit_Kp.setText(f"{kp_ui:.6g}")
+        self.ui.Edit_Kd.setText(f"{kd_ui:.6g}")
+        self.ui.Edit_Torque_Limit.setText(f"{lim_ui:.6g}")
+        self.ui.Edit_Max_Angle.setText(f"{max_ui:.6g}")
+        self.ui.Edit_Min_Angle.setText(f"{min_ui:.6g}")
+
+        pos_lim_on = bool(motion.stroke_limits_enabled)
+        if hasattr(self.ui, 'chkPosLimitsOn'):
+            self.ui.chkPosLimitsOn.blockSignals(True)
+            self.ui.chkPosLimitsOn.setChecked(pos_lim_on)
+            self.ui.chkPosLimitsOn.blockSignals(False)
+            self.on_motion_pos_limits_toggled(pos_lim_on)
+
+    def _validate_servo_numeric_field(self, widget_name: str, text: str):
+        widget = getattr(self.ui, widget_name, None)
+        if widget is None:
+            return
+        if widget_name in ('Edit_Max_Angle', 'Edit_Min_Angle') and hasattr(self.ui, 'chkPosLimitsOn'):
+            if not self.ui.chkPosLimitsOn.isChecked():
+                widget.setStyleSheet("")
+                return
+        s = text.strip()
+        if not s:
+            widget.setStyleSheet("background-color: #ffcccc; color: black;")
+            return
+        try:
+            val = float(s.replace(',', '.'))
+            if widget_name in ('Edit_Kp', 'Edit_Kd', 'Edit_Torque_Limit') and val < 0.0:
+                widget.setStyleSheet("background-color: #ffcccc; color: black;")
+            else:
+                widget.setStyleSheet("")
+        except ValueError:
+            widget.setStyleSheet("background-color: #ffcccc; color: black;")
+
+    def _read_and_apply_pd_servo_ui(self, motion: JointMotion, strict: bool) -> bool:
+        """
+        Reads `rbnPD_Servo`, `chkPosLimitsOn`, and the 5 `frmPD_Servo` fields, validates them,
+        and stores SI values on `motion` (and syncs joint servo metadata).
+        """
+        if not hasattr(self.ui, 'frmPD_Servo') or not hasattr(self.ui, 'rbnPD_Servo'):
+            motion.control_mode = MotionControlMode.KINEMATIC
+            return True
+
+        is_servo = self.ui.rbnPD_Servo.isChecked()
+        motion.control_mode = MotionControlMode.PD_SERVO if is_servo else MotionControlMode.KINEMATIC
+        limits_enabled = (
+            bool(self.ui.chkPosLimitsOn.isChecked())
+            if hasattr(self.ui, 'chkPosLimitsOn')
+            else True
+        )
+        default_span = 180.0 if motion.trans_rot == MotionTransRot.ROTATIONAL else 1000.0
+
+        try:
+            kp_txt = self.ui.Edit_Kp.text().strip()
+            kd_txt = self.ui.Edit_Kd.text().strip()
+            lim_txt = self.ui.Edit_Torque_Limit.text().strip()
+            if not kp_txt or not kd_txt or not lim_txt:
+                raise ValueError("Empty gain or limit")
+            kp_ui = parse_ui_float(kp_txt)
+            kd_ui = parse_ui_float(kd_txt)
+            lim_ui = parse_ui_float(lim_txt)
+
+            max_txt = self.ui.Edit_Max_Angle.text().strip()
+            min_txt = self.ui.Edit_Min_Angle.text().strip()
+            if limits_enabled:
+                if not max_txt or not min_txt:
+                    raise ValueError("Empty position limits while Position Limits On is checked")
+                min_ui = parse_ui_float(min_txt)
+                max_ui = parse_ui_float(max_txt)
+            else:
+                try:
+                    min_ui = parse_ui_float(min_txt) if min_txt else -default_span
+                    max_ui = parse_ui_float(max_txt) if max_txt else default_span
+                    if min_ui >= max_ui:
+                        min_ui, max_ui = -default_span, default_span
+                except ValueError:
+                    min_ui, max_ui = -default_span, default_span
+        except ValueError:
+            if strict and is_servo:
+                QMessageBox.warning(
+                    self,
+                    "PD Servo Input Error",
+                    "Please enter valid numeric values for Kp, Kd, Max Torque/Force, and Position Limits in PD Servo settings."
+                )
+                return False
+            return True
+
+        if is_servo and strict:
+            if kp_ui < 0.0 or kd_ui < 0.0 or lim_ui < 0.0:
+                QMessageBox.warning(
+                    self,
+                    "PD Servo Input Error",
+                    "Proportional gain Kp, Derivative gain Kd, and Max Torque/Force must be non-negative (>= 0)."
+                )
+                return False
+            if limits_enabled and min_ui >= max_ui:
+                QMessageBox.warning(
+                    self,
+                    "PD Servo Position Limits Error",
+                    f"Min limit ({min_ui}) must be strictly less than Max limit ({max_ui}), "
+                    "or uncheck 'Position Limits On' to disable position limits."
+                )
+                return False
+
+        motion.set_servo_params_from_ui(
+            kp_ui=max(0.0, kp_ui),
+            kd_ui=max(0.0, kd_ui),
+            effort_limit_ui=max(0.0, lim_ui),
+            min_limit_ui=min_ui,
+            max_limit_ui=max_ui,
+            limits_enabled=limits_enabled,
+        )
+        if is_servo and motion.joint is not None:
+            motion.joint.servo_kp = motion.kp
+            motion.joint.servo_kd = motion.kd
+        return True
     
     def on_motion_trans_rot_changed(self, index):
-        """ Updates the Motion function unit label dynamically based on ComboBox selection. """
-       
-        if self.ui.cmbMotionTransRot.currentIndex() == 0:
+        """ Updates the Motion function and PD Servo unit labels dynamically based on ComboBox selection. """
+        is_trans = (self.ui.cmbMotionTransRot.currentIndex() == 0)
+        if is_trans:
             if self.ui.cmbMotionType.currentIndex() == 0: self.ui.lblMotion.setText('mm')
             elif self.ui.cmbMotionType.currentIndex() == 1: self.ui.lblMotion.setText('mm/sec')
-        elif self.ui.cmbMotionTransRot.currentIndex() == 1:
+        else:
             if self.ui.cmbMotionType.currentIndex() == 0: self.ui.lblMotion.setText('rad')
             elif self.ui.cmbMotionType.currentIndex() == 1: self.ui.lblMotion.setText('rad/sec')
+
+        if hasattr(self.ui, 'frmPD_Servo'):
+            if is_trans:
+                self.ui.lbl_Kp.setText("Kp, N/mm")
+                self.ui.lbl_Kd.setText("Kd, N/(mm/s)")
+                self.ui.lbl_Torque_Limit.setText("Max Force, N")
+                self.ui.lbl_Max_Angle.setText("Max Stroke, mm")
+                self.ui.lbl_Min_Angle.setText("Min Stroke, mm")
+                self.ui.Edit_Kp.setToolTip("Proportional Servo Stiffness Gain Kp in N/mm.")
+                self.ui.Edit_Kd.setToolTip("Derivative Servo Damping Gain Kd in N/(mm/s).")
+                self.ui.Edit_Torque_Limit.setToolTip("Maximum Actuator Force Limit in N (0 = unlimited).")
+                self.ui.Edit_Max_Angle.setToolTip("Upper Joint Stroke Limit in mm (active when 'Position Limits On' is checked).")
+                self.ui.Edit_Min_Angle.setToolTip("Lower Joint Stroke Limit in mm (active when 'Position Limits On' is checked).")
+            else:
+                self.ui.lbl_Kp.setText("Kp, Nmm/deg")
+                self.ui.lbl_Kd.setText("Kd, Nmm/(deg/s)")
+                self.ui.lbl_Torque_Limit.setText("Max Torque, Nmm")
+                self.ui.lbl_Max_Angle.setText("Max Angle, deg")
+                self.ui.lbl_Min_Angle.setText("Min Angle, deg")
+                self.ui.Edit_Kp.setToolTip("Proportional Servo Stiffness Gain Kp in Nmm/deg (converted to Nm/rad for solver).")
+                self.ui.Edit_Kd.setToolTip("Derivative Servo Damping Gain Kd in Nmm/(deg/s) (converted to Nm/(rad/s) for solver).")
+                self.ui.Edit_Torque_Limit.setToolTip("Maximum Actuator Torque Limit in Nmm (0 = unlimited).")
+                self.ui.Edit_Max_Angle.setToolTip("Upper Joint Angle Limit in degrees (active when 'Position Limits On' is checked).")
+                self.ui.Edit_Min_Angle.setToolTip("Lower Joint Angle Limit in degrees (active when 'Position Limits On' is checked).")
 
     def prepare_new_joint(self, type_idx):
         """ Prepares the UI for defining a brand new joint of the selected type. """
@@ -3068,6 +3436,7 @@ class PhysicsEngineMain(QMainWindow):
         
         self.clear_selection()
         self.invalidate_results()
+        self._sync_robotics_after_scene_edit()
         
         self.plotter.render()
         print(f"Deleted Joint '{joint.name}'.")
@@ -3991,12 +4360,104 @@ class PhysicsEngineMain(QMainWindow):
     def update_speed_label(self, value):
         """ Updates the textbox dynamically as the user drags the speed slider. """
         self.ui.Edit_AnimationSpeed.setText(f"{value}%")
+        self.update_animation_slider_steps()
+
+    def _get_animation_sim_time_step(self):
+        """Returns the simulation time increment corresponding to one animation frame / step button click."""
+        try:
+            fps = int(self.ui.Edit_FPS.text())
+        except (ValueError, AttributeError):
+            fps = 30
+        fps = max(5, min(60, fps))
+        speed_pct = self.ui.hslAnimSpeed.value() / 100.0
+        return (1.0 / fps) * speed_pct
+
+    def _reset_animation_slider(self):
+        """Resets and disables hslAnimSlider when no valid simulation history is loaded."""
+        if not hasattr(self.ui, 'hslAnimSlider'):
+            return
+        slider = self.ui.hslAnimSlider
+        slider.blockSignals(True)
+        slider.setMinimum(0)
+        slider.setMaximum(0)
+        slider.setSingleStep(1)
+        slider.setPageStep(1)
+        slider.setValue(0)
+        slider.setEnabled(False)
+        slider.blockSignals(False)
+        self._anim_slider_was_playing = False
+
+    def update_animation_slider_steps(self):
+        """Synchronizes hslAnimSlider singleStep/pageStep with the animation control step size."""
+        if not hasattr(self.ui, 'hslAnimSlider'):
+            return
+        slider = self.ui.hslAnimSlider
+        dt = getattr(self, 'simulation_dt', 0.0)
+        if dt <= 0.0:
+            return
+        step_frames = max(1, int(round(self._get_animation_sim_time_step() / dt)))
+        max_val = max(1, slider.maximum())
+        step_frames = min(step_frames, max_val)
+        slider.setSingleStep(step_frames)
+        slider.setPageStep(step_frames)
+
+    def configure_animation_slider(self):
+        """Configures hslAnimSlider range, step size, and initial position for the active simulation."""
+        if not hasattr(self.ui, 'hslAnimSlider'):
+            return
+        solver = getattr(self, 'solver', None)
+        history = getattr(solver, 'simulation_history', None) if solver is not None else None
+        if history is None or len(history) == 0 or getattr(self, 'simulation_dt', 0.0) <= 0.0:
+            self._reset_animation_slider()
+            return
+
+        max_idx = max(0, len(history) - 1)
+        cur_idx = min(max_idx, max(0, int(round(self.playback_time / self.simulation_dt))))
+        slider = self.ui.hslAnimSlider
+        slider.blockSignals(True)
+        slider.setMinimum(0)
+        slider.setMaximum(max_idx)
+        slider.setValue(cur_idx)
+        slider.setEnabled(True)
+        slider.blockSignals(False)
+        self.update_animation_slider_steps()
+
+    def on_animation_slider_pressed(self):
+        """Pauses timer ticks while the user drags the timeline handle, remembering playback state."""
+        self._anim_slider_was_playing = hasattr(self, 'playback_timer') and self.playback_timer.isActive()
+        if self._anim_slider_was_playing:
+            self.playback_timer.stop()
+
+    def on_animation_slider_released(self):
+        """Resumes playback after scrubbing if the animation was playing before dragging."""
+        was_playing = getattr(self, '_anim_slider_was_playing', False)
+        self._anim_slider_was_playing = False
+        if was_playing and hasattr(self.ui, 'hslAnimSlider'):
+            if self.ui.hslAnimSlider.value() < self.ui.hslAnimSlider.maximum():
+                self.run_animation()
+
+    def on_animation_slider_changed(self, frame_idx):
+        """Immediately updates the 3D scene to the time selected on hslAnimSlider."""
+        solver = getattr(self, 'solver', None)
+        history = getattr(solver, 'simulation_history', None) if solver is not None else None
+        if history is None or len(history) == 0:
+            return
+        max_idx = len(history) - 1
+        clamped_idx = min(max_idx, max(0, int(frame_idx)))
+        self.playback_time = clamped_idx * self.simulation_dt
+        self.render_playback_frame()
 
     def run_animation(self):
         """ Clamps the FPS, calculates the real-time interval, and starts the timer. """
         if not hasattr(self, 'solver') or not hasattr(self.solver, 'simulation_history'):
             print("Warning: Please run the solver before playing the animation.")
             return
+
+        # Rewind to t=0 automatically if Play is pressed at the very end of the timeline
+        max_idx = len(self.solver.simulation_history) - 1
+        if max_idx > 0 and int(round(self.playback_time / self.simulation_dt)) >= max_idx:
+            self.playback_time = 0.0
+            self.render_playback_frame()
             
         # Parse and clamp FPS strictly between 5 and 60
         try:
@@ -4006,6 +4467,7 @@ class PhysicsEngineMain(QMainWindow):
             
         fps = max(5, min(60, fps))
         self.ui.Edit_FPS.setText(str(fps)) # Fix the UI if user typed a strange value
+        self.update_animation_slider_steps()
         
         interval_ms = int(1000.0 / fps)
         self.playback_timer.start(interval_ms)
@@ -4030,6 +4492,8 @@ class PhysicsEngineMain(QMainWindow):
             
         # 3. Destroy the invalidated mathematical results (Prevents saving bad data!)
         self.solver = None 
+        if getattr(self, 'robotics_window', None) is not None:
+            self.robotics_window.on_dynamic_results_invalidated()
         
         # 4. Lock the Playback UI
         self.ui.btnRunAnimation.setEnabled(False)
@@ -4037,6 +4501,7 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnStopAnimation.setEnabled(False)
         self.ui.btnStepForward.setEnabled(False)
         self.ui.btnStepBackward.setEnabled(False)
+        self._reset_animation_slider()
         
         # 5. Lock the CSV Export Button
         if hasattr(self.ui, 'btnExportCSV'):
@@ -4063,12 +4528,7 @@ class PhysicsEngineMain(QMainWindow):
 
     def on_playback_tick(self):
         """ Triggered by QTimer. Calculates how much simulation time passed this frame. """
-        fps = int(self.ui.Edit_FPS.text())
-        speed_pct = self.ui.hslAnimSpeed.value() / 100.0
-        
-        # How much SIMULATION time passes in one visual frame?
-        real_time_step = 1.0 / fps
-        sim_time_step = real_time_step * speed_pct
+        sim_time_step = self._get_animation_sim_time_step()
         
         self.playback_time += sim_time_step
         self.render_playback_frame()
@@ -4079,14 +4539,7 @@ class PhysicsEngineMain(QMainWindow):
             return
             
         self.pause_animation() # Stop auto-playback if it is running
-        
-        try:
-            fps = int(self.ui.Edit_FPS.text())
-        except ValueError:
-            fps = 30
-            
-        speed_pct = self.ui.hslAnimSpeed.value() / 100.0
-        sim_time_step = (1.0 / fps) * speed_pct
+        sim_time_step = self._get_animation_sim_time_step()
         
         # Calculate maximum possible time from the recorded history
         max_idx = len(self.solver.simulation_history) - 1
@@ -4106,14 +4559,7 @@ class PhysicsEngineMain(QMainWindow):
             return
             
         self.pause_animation() # Stop auto-playback if it is running
-        
-        try:
-            fps = int(self.ui.Edit_FPS.text())
-        except ValueError:
-            fps = 30
-            
-        speed_pct = self.ui.hslAnimSpeed.value() / 100.0
-        sim_time_step = (1.0 / fps) * speed_pct
+        sim_time_step = self._get_animation_sim_time_step()
         
         self.playback_time -= sim_time_step
         
@@ -4134,11 +4580,14 @@ class PhysicsEngineMain(QMainWindow):
         if not hasattr(self, 'solver'): return
         
         # 1. Find the closest row in the history array
-        row_idx = int(self.playback_time / self.simulation_dt)
+        if self.playback_time < 0.0:
+            self.playback_time = 0.0
+        row_idx = int(round(self.playback_time / self.simulation_dt))
         max_idx = len(self.solver.simulation_history) - 1
         
         if row_idx >= max_idx:
             row_idx = max_idx
+            self.playback_time = max_idx * self.simulation_dt
             self.playback_timer.stop()
             
         # 2. Unpack mathematical state from the 1D Array
@@ -4175,8 +4624,15 @@ class PhysicsEngineMain(QMainWindow):
         # --- Animate Bushings ---
         for bushing in getattr(self, 'bushings_list', []):
             bushing.update_transform(current_scale)
+
+        if getattr(self, 'robotics_window', None) is not None:
+            self.robotics_window.on_external_playback_time(self.playback_time)
                     
-        # 4. Update Time Label and Render
+        # 4. Sync Timeline Slider, Update Time Label, and Render
+        if hasattr(self.ui, 'hslAnimSlider'):
+            self.ui.hslAnimSlider.blockSignals(True)
+            self.ui.hslAnimSlider.setValue(row_idx)
+            self.ui.hslAnimSlider.blockSignals(False)
         self.ui.lblAnimationTime.setText(f"Time: {self.playback_time:.3f} s")
         self.plotter.render()
     
@@ -4272,6 +4728,9 @@ class PhysicsEngineMain(QMainWindow):
                 for joint in getattr(self, 'joints_list', []): joint.update_transform(current_scale)
                 for spring in getattr(self, 'springs_list', []): spring.update_transform(current_scale)
                 for bushing in getattr(self, 'bushings_list', []): bushing.update_transform(current_scale)
+
+                if getattr(self, 'robotics_window', None) is not None:
+                    self.robotics_window.on_external_playback_time(current_t)
                 
                 # Write the exact frame directly into the video file
                 self.plotter.render()
@@ -4424,6 +4883,37 @@ class PhysicsEngineMain(QMainWindow):
         elif integrator_idx == 7: active_integrator = SciPyIntegrator(method='BDF', rtol=rtol_val, atol=atol_val, max_step=max_step_val)
         elif integrator_idx == 8: active_integrator = SciPyIntegrator(method='LSODA', rtol=rtol_val, atol=atol_val, max_step=max_step_val)
         else:                     active_integrator = CustomRK4()
+
+        # --- Diagnostic Stiffness Advisory for Fixed-Step Explicit Integrators + PD Servos ---
+        if integrator_idx in (0, 1, 2):
+            for mot in getattr(self, 'motions_list', []):
+                if not getattr(mot, 'enabled', True) or not getattr(mot, 'is_pd_servo', False):
+                    continue
+                jt = mot.joint
+                if not getattr(jt, 'enabled', True):
+                    continue
+                bi, bj = jt.body_i, jt.body_j
+                if mot.trans_rot.value == 1:
+                    inv_i = 0.0 if (bi.is_ground or getattr(bi, 'is_static', False)) else (
+                        float(np.dot(jt.local_axis_i**2, np.maximum(bi.principal_inertia, 1e-12))) ** -1
+                    )
+                    inv_j = 0.0 if (bj.is_ground or getattr(bj, 'is_static', False)) else (
+                        float(np.dot(jt.local_axis_j**2, np.maximum(bj.principal_inertia, 1e-12))) ** -1
+                    )
+                    m_red = 1.0 / max(inv_i + inv_j, 1e-12)
+                else:
+                    inv_i = 0.0 if (bi.is_ground or getattr(bi, 'is_static', False)) else 1.0 / max(bi.mass, 1e-12)
+                    inv_j = 0.0 if (bj.is_ground or getattr(bj, 'is_static', False)) else 1.0 / max(bj.mass, 1e-12)
+                    m_red = 1.0 / max(inv_i + inv_j, 1e-12)
+                lam_est = (mot.kd / m_red) + np.sqrt(mot.kp / m_red)
+                if dt * lam_est > 2.6:
+                    rec_hz = int(np.ceil(lam_est / 1.8))
+                    print(
+                        f"[PD Servo Stiffness Note] '{mot.name}' on '{jt.name}' has high characteristic rate "
+                        f"(~{lam_est:.0f} 1/s) relative to fixed step dt={dt:.4f}s. "
+                        f"If explicit integration diverges, increase Steps/sec (>= {rec_hz}) or choose 'BDF' / 'Radau'."
+                    )
+                    break
         
         # 3. Create the UI Callback
         def update_progress(percent):
@@ -4475,11 +4965,15 @@ class PhysicsEngineMain(QMainWindow):
             # Reset playback clock and store dt
             self.simulation_dt = dt
             self.playback_time = 0.0
+            self.configure_animation_slider()
+            if getattr(self, 'robotics_window', None) is not None:
+                self.robotics_window.on_dynamic_solve_completed()
             self.render_playback_frame() # Snap to t=0 on success
             
         except Exception as e:
             logging.error(f"Simulation Crashed: {e}", exc_info=True)
             print(f"Simulation Crashed: {e}")
+            self._reset_animation_slider()
             
             # --- Attempt a Rescue Export of partial data! ---
             if hasattr(self.solver, 'simulation_history') and len(self.solver.simulation_history) > 0:
@@ -5178,6 +5672,7 @@ class PhysicsEngineMain(QMainWindow):
         self.clear_selection()
         if hasattr(self, 'invalidate_results'):
             self.invalidate_results()
+        self._sync_robotics_after_scene_edit()
         self.plotter.render()
         print(f"Deleted Body '{target_name}' and all its attached components.")
 
@@ -6213,7 +6708,13 @@ class PhysicsEngineMain(QMainWindow):
 
         def custom_step(x, x0, h0, x1, h1): return 0.0
         def custom_if(x, e1, e2): return 0.0
-        safe_dict = { "np": np, "sin": np.sin, "cos": np.cos, "tan": np.tan, "pi": np.pi, "exp": np.exp, "sqrt": np.sqrt, "abs": np.abs, "step": custom_step, "STEP": custom_step, "IF": custom_if, "__builtins__": None }
+        safe_dict = {
+            "np": np, "sin": np.sin, "cos": np.cos, "tan": np.tan,
+            "pi": np.pi, "exp": np.exp, "sqrt": np.sqrt, "abs": np.abs,
+            "deg2rad": np.deg2rad, "rad2deg": np.rad2deg,
+            "step": custom_step, "STEP": custom_step, "IF": custom_if,
+            "__builtins__": None,
+        }
 
         try:
             float(expr_str.replace(',', '.'))
@@ -7415,7 +7916,18 @@ class PhysicsEngineMain(QMainWindow):
             )
             return
 
-        from unit_robotics import RoboticsWindow
+        from unit_robotics import RoboticsWindow, ZMPStabilityAnalyzer
+
+        if not ZMPStabilityAnalyzer.is_gravity_active(self):
+            QMessageBox.information(
+                self,
+                "Robotics & IK Workbench",
+                "Gravity is currently disabled (or set to zero) in this project.\n\n"
+                "Please activate Gravity in the Forces / Gravity panel "
+                "(check 'Enabled' under Gravity with a non-zero acceleration vector) "
+                "before opening the Robotics & Inverse Kinematics Workbench."
+            )
+            return
 
         # Rewind any active animation playback to t=0 before capturing/rebuilding the kinematic chain
         if getattr(self, 'solver', None) is not None and getattr(self.solver, 'simulation_history', None) is not None:
@@ -7425,20 +7937,9 @@ class PhysicsEngineMain(QMainWindow):
                 self.playback_time = 0.0
                 self.render_playback_frame()
 
-        if getattr(self, 'robotics_window', None) is not None and self.robotics_window.is_workbench_open():
-            self.robotics_window.populate_scene_selectors()
-            if getattr(self, 'robotics_project_state', None):
-                self.robotics_window.import_project_state(self.robotics_project_state)
-            else:
-                self.robotics_window.rebuild_chain(auto_quiet=True)
-            self.robotics_window.present_workbench()
-            return
-
         if getattr(self, 'robotics_window', None) is not None:
-            self.robotics_window.populate_scene_selectors()
-            if getattr(self, 'robotics_project_state', None):
-                self.robotics_window.import_project_state(self.robotics_project_state)
-            else:
+            self.robotics_window.populate_scene_selectors(preserve_previous=True)
+            if not self.robotics_window.is_active_chain_valid_in_scene():
                 self.robotics_window.rebuild_chain(auto_quiet=True)
             self.robotics_window.present_workbench()
             return
@@ -8278,31 +8779,34 @@ class PhysicsEngineMain(QMainWindow):
             m_name = f"{prefix}Motion_{counter}"
 
         new_motion = JointMotion(m_name, joint, trans_rot_idx, motion_type_idx)
+        if not self._read_and_apply_pd_servo_ui(new_motion, strict=True):
+            return
         compile_ok = new_motion.compile_expression(math_expr, base_dir=self.working_dir)
         if is_spline_expression(math_expr) and not compile_ok:
             QMessageBox.warning(self, "Spline Data", "Failed to load the spline data file for this Motion.")
             return
         
         # ==========================================
-        # --- INITIAL CONDITION PROTECTIONS ---
+        # --- INITIAL CONDITION PROTECTIONS (Kinematic Lock Only) ---
         # ==========================================
-        pos0, vel0, acc0 = new_motion.get_kinematics(0.0)
-        
-        if new_motion.motion_type.value == 0 and abs(pos0) > 1e-6: # Displacement Check
-            reply = QMessageBox.warning(self, "Kinematic Warning",
-                f"The specified Displacement function does not start at 0 (Initial Offset: {pos0:.3f}).\n\n"
-                "This forces the solver to attempt an instant 'teleportation' at t=0, causing infinite acceleration and probable solver failure.\n\n"
-                "Tip: Use the STEP() function to smoothly ramp up displacement.\n\n"
-                "Do you want to proceed anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if reply == QMessageBox.No: return
+        if not new_motion.is_pd_servo:
+            pos0, vel0, acc0 = new_motion.get_kinematics(0.0)
             
-        elif new_motion.motion_type.value == 1 and abs(vel0) > 1e-6: # Velocity Check
-            reply = QMessageBox.warning(self, "Kinematic Warning",
-                f"The specified Velocity function does not start at 0 (Initial Velocity: {vel0:.3f}).\n\n"
-                "This acts as an instant hammer strike (infinite initial acceleration) on the joint at t=0, causing extreme reaction force spikes.\n\n"
-                "Tip: Use the STEP() function to smoothly ramp up velocity.\n\n"
-                "Do you want to proceed anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if reply == QMessageBox.No: return
+            if new_motion.motion_type.value == 0 and abs(pos0) > 1e-6: # Displacement Check
+                reply = QMessageBox.warning(self, "Kinematic Warning",
+                    f"The specified Displacement function does not start at 0 (Initial Offset: {pos0:.3f}).\n\n"
+                    "This forces the solver to attempt an instant 'teleportation' at t=0, causing infinite acceleration and probable solver failure.\n\n"
+                    "Tip: Use the STEP() function to smoothly ramp up displacement (or switch to 'PD Servo' mode).\n\n"
+                    "Do you want to proceed anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reply == QMessageBox.No: return
+                
+            elif new_motion.motion_type.value == 1 and abs(vel0) > 1e-6: # Velocity Check
+                reply = QMessageBox.warning(self, "Kinematic Warning",
+                    f"The specified Velocity function does not start at 0 (Initial Velocity: {vel0:.3f}).\n\n"
+                    "This acts as an instant hammer strike (infinite initial acceleration) on the joint at t=0, causing extreme reaction force spikes.\n\n"
+                    "Tip: Use the STEP() function to smoothly ramp up velocity (or switch to 'PD Servo' mode).\n\n"
+                    "Do you want to proceed anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reply == QMessageBox.No: return
         # ==========================================
         
         # 5. Save to engine
@@ -8316,7 +8820,8 @@ class PhysicsEngineMain(QMainWindow):
         self.ui.btnAddMotion.setEnabled(False)
         
         self.invalidate_results()
-        print(f"Created Kinematic Motion: '{new_motion.name}' on '{joint.name}'.")
+        mode_lbl = "PD Servo" if new_motion.is_pd_servo else "Kinematic Motion"
+        print(f"Created {mode_lbl}: '{new_motion.name}' on '{joint.name}'.")
 
     def update_motion(self):
         """ Recompiles the math expression and updates the combo boxes. """
@@ -8350,7 +8855,19 @@ class PhysicsEngineMain(QMainWindow):
                 return
         # -----------------------------------
         
+        prev_trans_rot = motion.trans_rot
+        prev_mode = motion.control_mode
+        prev_kp, prev_kd, prev_lim = motion.kp, motion.kd, motion.effort_limit
+        prev_min, prev_max, prev_lim_en = motion.min_limit, motion.max_limit, motion.stroke_limits_enabled
+
         motion.trans_rot = MotionTransRot(trans_rot_idx)
+        if not self._read_and_apply_pd_servo_ui(motion, strict=True):
+            motion.trans_rot = prev_trans_rot
+            motion.control_mode = prev_mode
+            motion.kp, motion.kd, motion.effort_limit = prev_kp, prev_kd, prev_lim
+            motion.min_limit, motion.max_limit, motion.stroke_limits_enabled = prev_min, prev_max, prev_lim_en
+            return
+
         motion.motion_type = MotionType(self.ui.cmbMotionType.currentIndex())
         motion_expr = self.ui.Edit_MotionFunction.text().strip()
         compile_ok = motion.compile_expression(motion_expr, base_dir=self.working_dir)
@@ -8359,29 +8876,31 @@ class PhysicsEngineMain(QMainWindow):
             return
         
         # ==========================================
-        # --- INITIAL CONDITION PROTECTIONS ---
+        # --- INITIAL CONDITION PROTECTIONS (Kinematic Lock Only) ---
         # ==========================================
-        pos0, vel0, acc0 = motion.get_kinematics(0.0)
-        
-        if motion.motion_type.value == 0 and abs(pos0) > 1e-6: 
-            reply = QMessageBox.warning(self, "Kinematic Warning",
-                f"The specified Displacement function does not start at 0 (Initial Offset: {pos0:.3f}).\n\n"
-                "This forces the solver to attempt an instant 'teleportation' at t=0, causing infinite acceleration and probable solver failure.\n\n"
-                "Tip: Use the STEP() function to smoothly ramp up displacement.\n\n"
-                "Do you want to apply this update anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if reply == QMessageBox.No: return
+        if not motion.is_pd_servo:
+            pos0, vel0, acc0 = motion.get_kinematics(0.0)
             
-        elif motion.motion_type.value == 1 and abs(vel0) > 1e-6: 
-            reply = QMessageBox.warning(self, "Kinematic Warning",
-                f"The specified Velocity function does not start at 0 (Initial Velocity: {vel0:.3f}).\n\n"
-                "This acts as an instant hammer strike (infinite initial acceleration) on the joint at t=0, causing extreme reaction force spikes.\n\n"
-                "Tip: Use the STEP() function to smoothly ramp up velocity.\n\n"
-                "Do you want to apply this update anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if reply == QMessageBox.No: return
+            if motion.motion_type.value == 0 and abs(pos0) > 1e-6: 
+                reply = QMessageBox.warning(self, "Kinematic Warning",
+                    f"The specified Displacement function does not start at 0 (Initial Offset: {pos0:.3f}).\n\n"
+                    "This forces the solver to attempt an instant 'teleportation' at t=0, causing infinite acceleration and probable solver failure.\n\n"
+                    "Tip: Use the STEP() function to smoothly ramp up displacement (or switch to 'PD Servo' mode).\n\n"
+                    "Do you want to apply this update anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reply == QMessageBox.No: return
+                
+            elif motion.motion_type.value == 1 and abs(vel0) > 1e-6: 
+                reply = QMessageBox.warning(self, "Kinematic Warning",
+                    f"The specified Velocity function does not start at 0 (Initial Velocity: {vel0:.3f}).\n\n"
+                    "This acts as an instant hammer strike (infinite initial acceleration) on the joint at t=0, causing extreme reaction force spikes.\n\n"
+                    "Tip: Use the STEP() function to smoothly ramp up velocity (or switch to 'PD Servo' mode).\n\n"
+                    "Do you want to apply this update anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reply == QMessageBox.No: return
         # ==========================================
         
         self.invalidate_results()
-        print(f"Updated Kinematic Motion '{motion.name}'.")
+        mode_lbl = "PD Servo" if motion.is_pd_servo else "Kinematic Motion"
+        print(f"Updated {mode_lbl} '{motion.name}'.")
 
     def delete_motion(self):
         """ Permanently deletes the selected Motion driver. """

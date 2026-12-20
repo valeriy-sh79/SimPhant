@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.11.1
+#  Version: 2026.12.1
 #  Module: unit_joints.py
 #  Description:
 #      Defines various joint types and kinematic gear pair constraints for multibody dynamics simulations.
@@ -176,6 +176,10 @@ class Joint:
             self.limit_max = np.pi
         self.max_effort = 0.0
         self.max_velocity = 0.0
+        self.servo_kp = 0.0
+        self.servo_kd = 0.0
+        self.damping = 0.0
+        self.friction = 0.0
 
         # Visualization
         self.plotter = plotter

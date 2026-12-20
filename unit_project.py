@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant® — Multibody Dynamics Simulation Software
-#  Version: 2026.12.0
+#  Version: 2026.12.1
 #  Module: unit_project.py
 #  Description:
 #      Handles saving and loading the complete MBD simulation state, including exporting meshes and project data.
@@ -292,7 +292,11 @@ class ProjectManager:
                 "limit_min": float(getattr(joint, 'limit_min', -np.pi)),
                 "limit_max": float(getattr(joint, 'limit_max', np.pi)),
                 "max_effort": float(getattr(joint, 'max_effort', 0.0)),
-                "max_velocity": float(getattr(joint, 'max_velocity', 0.0))
+                "max_velocity": float(getattr(joint, 'max_velocity', 0.0)),
+                "servo_kp": float(getattr(joint, 'servo_kp', 0.0)),
+                "servo_kd": float(getattr(joint, 'servo_kd', 0.0)),
+                "damping": float(getattr(joint, 'damping', 0.0)),
+                "friction": float(getattr(joint, 'friction', 0.0)),
             })
 
         # --- 5. Save Springs ---
@@ -381,15 +385,22 @@ class ProjectManager:
                 "gamma_deg": np.degrees(gear.gamma)
             })
         
-        # --- 8.5 Save Kinematic Motions ---
+        # --- 8.5 Save Kinematic Motions & PD Servos ---
         for motion in getattr(app, 'motions_list', []):
             motion_entry = {
                 "name": motion.name,
                 "joint": motion.joint.name,
                 "trans_rot": motion.trans_rot.value,
                 "motion_type": motion.motion_type.value,
+                "control_mode": motion.control_mode.value,
                 "expression_str": motion.expression_str,
-                "enabled": motion.enabled
+                "enabled": motion.enabled,
+                "servo_kp": float(motion.kp),
+                "servo_kd": float(motion.kd),
+                "servo_effort_limit": float(motion.effort_limit),
+                "servo_min_limit": float(motion.min_limit),
+                "servo_max_limit": float(motion.max_limit),
+                "servo_limits_enabled": bool(motion.stroke_limits_enabled),
             }
             spline_arc = ProjectManager._bundle_spline_for_save(
                 motion.expression_str,
@@ -438,6 +449,7 @@ class ProjectManager:
                 lambda_history = app.solver.lambda_history if diagnostics_ready and getattr(app.solver, 'lambda_history', None) is not None else np.zeros((0, getattr(app.solver, 'num_equations', 0)))
                 gear_lambda_history = getattr(app.solver, 'gear_lambda_history', None) if diagnostics_ready and getattr(app.solver, 'gear_lambda_history', None) is not None else np.zeros((0, getattr(app.solver, 'num_gear_eq', 0)))
                 contact_history = getattr(app.solver, 'contact_history', None) if diagnostics_ready and getattr(app.solver, 'contact_history', None) is not None else np.zeros((0, len(getattr(app, 'contact_pairs', [])), 4))
+                contact_cop_history = getattr(app.solver, 'contact_cop_history', None) if diagnostics_ready and getattr(app.solver, 'contact_cop_history', None) is not None else np.zeros((0, len(getattr(app, 'contact_pairs', [])), 3))
                 motion_lambda_history = getattr(app.solver, 'motion_lambda_history', None) if diagnostics_ready and getattr(app.solver, 'motion_lambda_history', None) is not None else np.zeros((0, getattr(app.solver, 'num_motion_eq', 0)))
 
                 np.savez_compressed(
@@ -447,6 +459,7 @@ class ProjectManager:
                     diagnostics_ready=np.array([1 if diagnostics_ready else 0], dtype=np.int8),
                     lambda_history=lambda_history,
                     contact_history=contact_history,
+                    contact_cop_history=contact_cop_history,
                     
                     # --- Embed the gear forces into the save file! ---
                     gear_lambda_history=gear_lambda_history,
@@ -736,6 +749,10 @@ class ProjectManager:
             new_j.limit_max = float(j_data.get("limit_max", default_lim))
             new_j.max_effort = float(j_data.get("max_effort", 0.0))
             new_j.max_velocity = float(j_data.get("max_velocity", 0.0))
+            new_j.servo_kp = float(j_data.get("servo_kp", 0.0))
+            new_j.servo_kd = float(j_data.get("servo_kd", 0.0))
+            new_j.damping = float(j_data.get("damping", 0.0))
+            new_j.friction = float(j_data.get("friction", 0.0))
             
             app.joints_list.append(new_j)
             QTreeWidgetItem(app.node_joints, [new_j.name])
@@ -882,8 +899,23 @@ class ProjectManager:
                     name=m_data["name"],
                     joint=joint,
                     trans_rot=m_data.get("trans_rot", 0),
-                    motion_type=m_data.get("motion_type", 0)
+                    motion_type=m_data.get("motion_type", 0),
+                    control_mode=m_data.get("control_mode", 0),
                 )
+                if "servo_kp" in m_data:
+                    new_motion.kp = max(0.0, float(m_data["servo_kp"]))
+                if "servo_kd" in m_data:
+                    new_motion.kd = max(0.0, float(m_data["servo_kd"]))
+                if "servo_effort_limit" in m_data:
+                    new_motion.effort_limit = max(0.0, float(m_data["servo_effort_limit"]))
+                if "servo_min_limit" in m_data:
+                    new_motion.min_limit = float(m_data["servo_min_limit"])
+                if "servo_max_limit" in m_data:
+                    new_motion.max_limit = float(m_data["servo_max_limit"])
+                if new_motion.min_limit > new_motion.max_limit:
+                    new_motion.min_limit, new_motion.max_limit = new_motion.max_limit, new_motion.min_limit
+                if "servo_limits_enabled" in m_data:
+                    new_motion.stroke_limits_enabled = bool(m_data["servo_limits_enabled"])
                 
                 # Recompile the math string safely (prefer saved spline path, else extract from .mbd)
                 motion_expr = ProjectManager._resolve_or_extract_spline_expr(
@@ -907,9 +939,6 @@ class ProjectManager:
         
         # --- 9. Restore Solver Settings & Robotics Trajectory Waypoints ---
         app.robotics_project_state = data.get("robotics", None)
-        if getattr(app, 'robotics_window', None) is not None:
-            app.robotics_window.populate_scene_selectors()
-            app.robotics_window.import_project_state(app.robotics_project_state)
 
         if "solver_settings" in data:
             s_set = data["solver_settings"]
@@ -950,6 +979,11 @@ class ProjectManager:
         # --- Force body visual states (black/transparent ghosting) to sync! ---
         if hasattr(app, 'update_selection_visuals'):
             app.update_selection_visuals(None)
+
+        # --- Sync Reference Frames, Joints, Forces, Torques, and Bushings with btnHideShowObjects! ---
+        hide_btn = getattr(getattr(app, 'ui', None), 'btnHideShowObjects', None)
+        if hide_btn is not None and hide_btn.isChecked() and hasattr(app, 'toggle_auxiliary_objects'):
+            app.toggle_auxiliary_objects(True)
                 
         app.plotter.render()
         print(f"Project loaded successfully from {filepath}")
@@ -1007,6 +1041,10 @@ class ProjectManager:
                         if lambda_history.shape[0] == actual_frames and contact_history.shape[0] == actual_frames:
                             app.solver.lambda_history = lambda_history
                             app.solver.contact_history = contact_history
+                            if 'contact_cop_history' in npz:
+                                cop_h = np.array(npz['contact_cop_history'], copy=True)
+                                if cop_h.shape[0] == actual_frames:
+                                    app.solver.contact_cop_history = cop_h
                             app.solver.gear_lambda_history = gear_lambda_history
                             app.solver.motion_lambda_history = motion_lambda_history
                             app.solver.diagnostics_ready = True
@@ -1019,6 +1057,8 @@ class ProjectManager:
                 app.ui.btnStopAnimation.setEnabled(True)
                 app.ui.btnStepForward.setEnabled(True)  
                 app.ui.btnStepBackward.setEnabled(True)
+                if hasattr(app, 'configure_animation_slider'):
+                    app.configure_animation_slider()
                 
                 # --- Re-enable the CSV Export and tracking flag! ---
                 if hasattr(app.ui, 'btnExportCSV'):
@@ -1028,6 +1068,8 @@ class ProjectManager:
                 print("Embedded simulation results loaded successfully! Ready for playback.")
             except Exception as e:
                 print(f"Warning: Could not load embedded results: {e}")
+                if hasattr(app, '_reset_animation_slider'):
+                    app._reset_animation_slider()
         else:
             # --- Lock the animation controls if no results exist! ---
             app.ui.btnRunAnimation.setEnabled(False)
@@ -1035,12 +1077,17 @@ class ProjectManager:
             app.ui.btnStopAnimation.setEnabled(False)
             app.ui.btnStepForward.setEnabled(False)  
             app.ui.btnStepBackward.setEnabled(False)
+            if hasattr(app, '_reset_animation_slider'):
+                app._reset_animation_slider()
             
             if hasattr(app.ui, 'btnExportCSV'):
                 app.ui.btnExportCSV.setEnabled(False)
             app._results_were_valid = False
             
             print("No embedded simulation results found. Animation controls locked.")        
+
+        if getattr(app, 'robotics_window', None) is not None:
+            app.robotics_window.import_project_state(app.robotics_project_state)
                 
         # Clean up the temp directory safely
         shutil.rmtree(temp_dir)        

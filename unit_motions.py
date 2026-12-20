@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant™ — Multibody Dynamics Simulation Software
-#  Version: 2026.10.0
+#  Version: 2026.12.1
 #  Module: unit_motions.py
 #  Description:
 #      Formulates user-defined kinematic motion drivers (displacement, velocity, acceleration) 
@@ -40,6 +40,22 @@ class MotionType(Enum):
     DISPLACEMENT = 0
     VELOCITY = 1
 
+class MotionControlMode(Enum):
+    KINEMATIC = 0
+    PD_SERVO = 1
+
+# Exact UI <-> SI unit conversion factors for Rotational PD Servos on frmPD_Servo:
+#   UI Kp: Nmm / deg      -> SI: Nm / rad      = (1e-3 Nm / Nmm) / (pi/180 rad / deg) = 180 / (1000 * pi)
+#   UI Kd: Nmm / (deg/s)  -> SI: Nm / (rad/s)  = 180 / (1000 * pi)
+ROT_SERVO_GAIN_UI_TO_SI = 180.0 / (1000.0 * np.pi)
+ROT_SERVO_GAIN_SI_TO_UI = (1000.0 * np.pi) / 180.0
+
+# Translational PD Servos:
+#   UI Kp: N / mm         -> SI: N / m         = 1000.0
+#   UI Kd: N / (mm/s)     -> SI: N / (m/s)     = 1000.0
+TRANS_SERVO_GAIN_UI_TO_SI = 1000.0
+TRANS_SERVO_GAIN_SI_TO_UI = 0.001
+
 # ==========================================
 # SAFE MATH COMPILER ENVIRONMENT
 # ==========================================
@@ -59,6 +75,7 @@ def custom_if(x, e1, e2):
 SAFE_DICT = {
     "np": np, "sin": np.sin, "cos": np.cos, "tan": np.tan,
     "pi": np.pi, "exp": np.exp, "sqrt": np.sqrt, "abs": np.abs,
+    "deg2rad": np.deg2rad, "rad2deg": np.rad2deg,
     "step": custom_step, "STEP": custom_step,
     "IF": custom_if,
     "__builtins__": None 
@@ -69,19 +86,219 @@ SAFE_DICT = {
 # ==========================================
 class JointMotion:
     """ 
-    Rheonomic Constraint Driver. 
-    Parses a user's time-dependent function and calculates velocity and acceleration dynamically.
+    Rheonomic Constraint Driver or Compliant PD Joint Servo Actuator.
+    Parses a user's time-dependent function and evaluates either kinematic constraints
+    or torque/force-limited PD servo actuation with unilateral stroke end-stops.
     """
-    def __init__(self, name, joint, trans_rot, motion_type):
+    def __init__(self, name, joint, trans_rot, motion_type, control_mode=MotionControlMode.KINEMATIC):
         self.name = name
         self.joint = joint
         self.trans_rot = MotionTransRot(trans_rot)  # 0: Translational, 1: Rotational
         self.motion_type = MotionType(motion_type)  # 0: Displacement, 1: Velocity
+        self.control_mode = MotionControlMode(control_mode)
         
         self.enabled = True
         self.expression_str = "0.0"
         self.compiled_func = lambda t: 0.0
         self.spline_file_path = None
+
+        # --- Compliant PD Servo Parameters (stored strictly in SI: Nm, rad, s OR N, m, s) ---
+        self.kp = 0.0
+        self.kd = 0.0
+        self.effort_limit = 0.0          # > 0 clips motor torque/force to [-effort_limit, +effort_limit]; 0 = unlimited
+        self.min_limit = -np.pi
+        self.max_limit = np.pi
+        self.stroke_limits_enabled = True
+        self.init_default_servo_params(from_joint=True)
+
+        # --- Solver Runtime State ---
+        self.initial_angle = 0.0
+        self.initial_dist = 0.0
+        self._unwrapped_q = 0.0
+        self.last_servo_effort = 0.0
+        self.last_stop_effort = 0.0
+        self.last_actual_q = 0.0
+        self.last_actual_qd = 0.0
+        self.last_target_q = 0.0
+
+    @property
+    def is_pd_servo(self) -> bool:
+        return self.control_mode == MotionControlMode.PD_SERVO
+
+    def init_default_servo_params(self, from_joint: bool = True):
+        """Initializes SI PD servo gains and limits matching UI defaults (and URDF joint metadata if present)."""
+        if self.trans_rot == MotionTransRot.ROTATIONAL:
+            # Matches UI defaults: Kp = 50000 Nmm/deg, Kd = 100 Nmm/(deg/s), Limit = 300000 Nmm, [-180, +180] deg
+            self.kp = 50000.0 * ROT_SERVO_GAIN_UI_TO_SI
+            self.kd = 100.0 * ROT_SERVO_GAIN_UI_TO_SI
+            self.effort_limit = 300.0
+            self.min_limit = -np.pi
+            self.max_limit = np.pi
+            if from_joint and self.joint is not None:
+                j_eff = float(getattr(self.joint, 'max_effort', 0.0))
+                if j_eff > 0.0:
+                    self.effort_limit = j_eff
+                if getattr(self.joint, 'limits_enabled', False):
+                    self.min_limit = float(self.joint.limit_min)
+                    self.max_limit = float(self.joint.limit_max)
+        else:
+            # Translational defaults: Kp = 500 N/mm, Kd = 10 N/(mm/s), Limit = 5000 N, [-1000, +1000] mm
+            self.kp = 500.0 * TRANS_SERVO_GAIN_UI_TO_SI
+            self.kd = 10.0 * TRANS_SERVO_GAIN_UI_TO_SI
+            self.effort_limit = 5000.0
+            self.min_limit = -1.0
+            self.max_limit = 1.0
+            if from_joint and self.joint is not None:
+                j_eff = float(getattr(self.joint, 'max_effort', 0.0))
+                if j_eff > 0.0:
+                    self.effort_limit = j_eff
+                if getattr(self.joint, 'limits_enabled', False):
+                    self.min_limit = float(self.joint.limit_min)
+                    self.max_limit = float(self.joint.limit_max)
+        self.stroke_limits_enabled = True
+
+    def set_servo_params_from_ui(
+        self,
+        kp_ui: float,
+        kd_ui: float,
+        effort_limit_ui: float,
+        min_limit_ui: float,
+        max_limit_ui: float,
+        limits_enabled: bool = True,
+    ):
+        """
+        Converts UI values from `frmPD_Servo` into internal SI units:
+          - Rotational UI:    Kp [Nmm/deg], Kd [Nmm/(deg/s)], Limit [Nmm], Min/Max [deg]
+                              -> SI: [Nm/rad], [Nm/(rad/s)], [Nm], [rad]
+          - Translational UI: Kp [N/mm],    Kd [N/(mm/s)],    Limit [N],   Min/Max [mm]
+                              -> SI: [N/m],    [N/(m/s)],     [N],  [m]
+        """
+        lo_ui, hi_ui = float(min_limit_ui), float(max_limit_ui)
+        if lo_ui > hi_ui:
+            lo_ui, hi_ui = hi_ui, lo_ui
+
+        if self.trans_rot == MotionTransRot.ROTATIONAL:
+            self.kp = max(0.0, float(kp_ui)) * ROT_SERVO_GAIN_UI_TO_SI
+            self.kd = max(0.0, float(kd_ui)) * ROT_SERVO_GAIN_UI_TO_SI
+            self.effort_limit = max(0.0, float(effort_limit_ui)) / 1000.0
+            self.min_limit = float(np.deg2rad(lo_ui))
+            self.max_limit = float(np.deg2rad(hi_ui))
+        else:
+            self.kp = max(0.0, float(kp_ui)) * TRANS_SERVO_GAIN_UI_TO_SI
+            self.kd = max(0.0, float(kd_ui)) * TRANS_SERVO_GAIN_UI_TO_SI
+            self.effort_limit = max(0.0, float(effort_limit_ui))
+            self.min_limit = lo_ui / 1000.0
+            self.max_limit = hi_ui / 1000.0
+
+        self.stroke_limits_enabled = bool(limits_enabled) and (self.max_limit > self.min_limit)
+
+    def get_servo_params_for_ui(self) -> tuple[float, float, float, float, float]:
+        """Returns `(kp_ui, kd_ui, effort_limit_ui, min_limit_ui, max_limit_ui)` in `frmPD_Servo` UI units."""
+        if self.trans_rot == MotionTransRot.ROTATIONAL:
+            return (
+                float(self.kp * ROT_SERVO_GAIN_SI_TO_UI),
+                float(self.kd * ROT_SERVO_GAIN_SI_TO_UI),
+                float(self.effort_limit * 1000.0),
+                float(np.rad2deg(self.min_limit)),
+                float(np.rad2deg(self.max_limit)),
+            )
+        return (
+            float(self.kp * TRANS_SERVO_GAIN_SI_TO_UI),
+            float(self.kd * TRANS_SERVO_GAIN_SI_TO_UI),
+            float(self.effort_limit),
+            float(self.min_limit * 1000.0),
+            float(self.max_limit * 1000.0),
+        )
+
+    def evaluate_pd_servo(self, t: float, delta_q: float, q_dot: float) -> tuple[float, float, float]:
+        """
+        Evaluates the compliant PD Servo actuator and unilateral mechanical stroke end-stops in SI units.
+        Returns `(tau_motor, tau_stop, q_target)` where:
+          - `tau_motor`: active motor torque [Nm] or force [N] on `body_j` along `+axis_i`
+                         (saturated to `[-effort_limit, +effort_limit]` when `effort_limit > 0`)
+          - `tau_stop`:  passive unilateral mechanical end-stop reaction [Nm or N] when `delta_q`
+                         exceeds `[min_limit, max_limit]`
+          - `q_target`:  effective target displacement [rad or m]
+        """
+        f0, df, _ = self.get_kinematics(t)
+        has_bounds = self.stroke_limits_enabled and (self.max_limit > self.min_limit)
+
+        if self.motion_type == MotionType.DISPLACEMENT:
+            q_des = f0
+            qd_des = df
+            if has_bounds:
+                if q_des > self.max_limit:
+                    q_des = self.max_limit
+                    qd_des = min(0.0, qd_des)
+                elif q_des < self.min_limit:
+                    q_des = self.min_limit
+                    qd_des = max(0.0, qd_des)
+            q_target = q_des
+            tau_cmd = self.kp * (q_des - delta_q) + self.kd * (qd_des - q_dot)
+        else:
+            # Velocity Servo Mode: df is desired velocity v_des(t)
+            q_target = delta_q
+            if has_bounds and delta_q >= self.max_limit and df > 0.0:
+                q_target = self.max_limit
+                tau_cmd = self.kp * (self.max_limit - delta_q) - self.kd * q_dot
+            elif has_bounds and delta_q <= self.min_limit and df < 0.0:
+                q_target = self.min_limit
+                tau_cmd = self.kp * (self.min_limit - delta_q) - self.kd * q_dot
+            else:
+                tau_cmd = self.kd * (df - q_dot)
+
+        if self.effort_limit > 0.0:
+            tau_motor = float(np.clip(tau_cmd, -self.effort_limit, self.effort_limit))
+        else:
+            tau_motor = float(tau_cmd)
+
+        tau_stop = 0.0
+        if has_bounds:
+            is_rot = (self.trans_rot == MotionTransRot.ROTATIONAL)
+            m_red = self._estimate_reduced_joint_inertia()
+            # Inertia-matched mechanical stop (~12.7 Hz, critically damped -> <0.5 deg stop deflection & RK4-safe!)
+            omega_stop = 80.0
+            k_stop = max(10.0 * self.kp, m_red * (omega_stop ** 2))
+            c_stop = max(5.0 * self.kd, 2.0 * np.sqrt(max(m_red * k_stop, 1e-12)))
+            pen_ramp = 0.004363323 if is_rot else 0.00025  # Smooth C0 damping ramp over 0.25 deg / 0.25 mm
+
+            if delta_q > self.max_limit:
+                pen = delta_q - self.max_limit
+                ramp = min(1.0, pen / pen_ramp)
+                tau_stop = -max(0.0, k_stop * pen + ramp * c_stop * q_dot)
+            elif delta_q < self.min_limit:
+                pen = self.min_limit - delta_q
+                ramp = min(1.0, pen / pen_ramp)
+                tau_stop = max(0.0, k_stop * pen - ramp * c_stop * q_dot)
+
+        return tau_motor, float(tau_stop), float(q_target)
+
+    def _estimate_reduced_joint_inertia(self) -> float:
+        """Estimates effective reduced rotational inertia [kg*m^2] or mass [kg] across `self.joint`."""
+        jt = self.joint
+        if jt is None:
+            return 0.1 if self.trans_rot == MotionTransRot.ROTATIONAL else 1.0
+        bi, bj = jt.body_i, jt.body_j
+        if self.trans_rot == MotionTransRot.ROTATIONAL:
+            def _eff_rot_I(body, loc_ax, loc_pos):
+                if body is None or body.is_ground or getattr(body, 'is_static', False):
+                    return np.inf
+                I_p = np.maximum(np.asarray(body.principal_inertia, dtype=float), 1e-9)
+                ax = np.asarray(loc_ax, dtype=float)
+                r_perp_sq = max(0.0, float(np.dot(loc_pos, loc_pos) - np.dot(loc_pos, ax) ** 2))
+                return float(np.dot(ax * ax, I_p)) + float(body.mass) * r_perp_sq
+
+            I_i = _eff_rot_I(bi, jt.local_axis_i, jt.local_pos_i)
+            I_j = _eff_rot_I(bj, jt.local_axis_j, jt.local_pos_j)
+            inv_sum = (0.0 if np.isinf(I_i) else 1.0 / max(I_i, 1e-9)) + (
+                0.0 if np.isinf(I_j) else 1.0 / max(I_j, 1e-9)
+            )
+            return (1.0 / inv_sum) if inv_sum > 1e-12 else 0.1
+
+        inv_i = 0.0 if (bi is None or bi.is_ground or getattr(bi, 'is_static', False)) else 1.0 / max(float(bi.mass), 1e-9)
+        inv_j = 0.0 if (bj is None or bj.is_ground or getattr(bj, 'is_static', False)) else 1.0 / max(float(bj.mass), 1e-9)
+        inv_sum = inv_i + inv_j
+        return (1.0 / inv_sum) if inv_sum > 1e-12 else 1.0
 
     def compile_expression(self, text, base_dir=None):
         """ Compiles a UI text string into a high-speed lambda function. """

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
 #  SimPhant™ — Multibody Dynamics Simulation Software
-#  Version: 2026.12.0
+#  Version: 2026.12.1
 #  Module: unit_telemetry.py
 #  Description:
 #      Provides a graphical interface for post-processing and visualizing telemetry data 
@@ -376,20 +376,40 @@ class TelemetryWindow(QMainWindow):
         elif category == "Motion":
             motion = next((m for m in self.motions_list if m.name == comp_name), None)
             if motion:
-                if motion.trans_rot.value == 0: # Translational
-                    variables_to_list = [
-                        "Actuator Force (N)", 
-                        "Displacement (m)", 
-                        "Velocity (m/s)", 
-                        "Acceleration (m/s²)"
-                    ]
-                else: # Rotational
-                    variables_to_list = [
-                        "Actuator Torque (Nm)", 
-                        "Angular Displacement (rad)", 
-                        "Angular Velocity (rad/s)", 
-                        "Angular Acceleration (rad/s²)"
-                    ]
+                if getattr(motion, 'is_pd_servo', False):
+                    if motion.trans_rot.value == 0:  # Translational PD Servo
+                        variables_to_list = [
+                            "Actuator Force (N)",
+                            "Target Position (mm)",
+                            "Actual Position (mm)",
+                            "Tracking Error (mm)",
+                            "Actual Velocity (mm/s)",
+                            "End-Stop Force (N)",
+                        ]
+                    else:  # Rotational PD Servo
+                        variables_to_list = [
+                            "Actuator Torque (Nm)",
+                            "Target Angle (deg)",
+                            "Actual Angle (deg)",
+                            "Tracking Error (deg)",
+                            "Actual Angular Velocity (deg/s)",
+                            "End-Stop Torque (Nm)",
+                        ]
+                else:
+                    if motion.trans_rot.value == 0: # Translational Kinematic
+                        variables_to_list = [
+                            "Actuator Force (N)", 
+                            "Displacement (m)", 
+                            "Velocity (m/s)", 
+                            "Acceleration (m/s²)"
+                        ]
+                    else: # Rotational Kinematic
+                        variables_to_list = [
+                            "Actuator Torque (Nm)", 
+                            "Angular Displacement (rad)", 
+                            "Angular Velocity (rad/s)", 
+                            "Angular Acceleration (rad/s²)"
+                        ]
               
         # Add the variables to the list, hiding the component name inside each one
         for var_name in variables_to_list:
@@ -580,9 +600,44 @@ class TelemetryWindow(QMainWindow):
             
             if "Actuator" in var_name:
                 if m_idx is not None and hasattr(self.solver, 'motion_lambda_history'):
-                    # The solver multiplier inherently contains the exact required actuator effort!
+                    # The solver multiplier / servo history contains the exact applied actuator effort!
                     y_array = self.solver.motion_lambda_history[:, m_idx]
                     
+            elif motion_obj is not None and getattr(motion_obj, 'is_pd_servo', False):
+                if num_frames == 0:
+                    return
+                y_array = np.zeros(num_frames)
+                main_app = self.parent()
+                current_frame = 0
+                if main_app and hasattr(main_app, 'playback_time'):
+                    current_frame = int(main_app.playback_time / self.dt)
+                    current_frame = min(max(current_frame, 0), num_frames - 1)
+
+                self.solver.unpack_state(self.solver.simulation_history[0])
+                self.solver.initialize_motions()
+                motion_obj._unwrapped_q = 0.0
+                is_rot = (motion_obj.trans_rot.value == 1)
+                pos_scale = float(180.0 / np.pi) if is_rot else 1000.0
+
+                for i in range(num_frames):
+                    self.solver.unpack_state(self.solver.simulation_history[i])
+                    t = t_array[i]
+                    delta_q, q_dot, _, _, _, _ = self.solver._measure_motion_joint_state(motion_obj)
+                    _, tau_stop, q_target = motion_obj.evaluate_pd_servo(t, delta_q, q_dot)
+
+                    if "Target" in var_name:
+                        y_array[i] = q_target * pos_scale
+                    elif "Tracking Error" in var_name:
+                        y_array[i] = (q_target - delta_q) * pos_scale
+                    elif "Actual Velocity" in var_name or "Actual Angular Velocity" in var_name:
+                        y_array[i] = q_dot * pos_scale
+                    elif "Actual" in var_name:
+                        y_array[i] = delta_q * pos_scale
+                    elif "End-Stop" in var_name:
+                        y_array[i] = tau_stop
+
+                self.solver.unpack_state(self.solver.simulation_history[current_frame])
+
             elif motion_obj is not None:
                 # Re-evaluate the user's compiled math expression over the exact simulation timeline
                 y_array = np.zeros(num_frames)
